@@ -6,6 +6,7 @@
 - **Fix: no 400 loop when the last turn converts to nothing (#248)** — A rebuilt session whose tail was thinking from another provider, or a reply cut off mid-thought, ended on a placeholder the API rejects, and every retry failed the same way. That turn is now dropped, in the provider and in AskClaude. Thanks @vnetmx.
 - **Add: `provider.disableAllHooks` (#269, #317)** — Stops Claude Code from running your `~/.claude/settings.json` and plugin hooks inside bridge turns, for setups where a pi extension runs them instead. Thanks @novarii and @voiji.
 - **Add: `provider.userSettings: false` skips `~/.claude/settings.json` (#252)** — Claude Code then runs bridge turns without the user's hooks, plugins, `env` and `apiKeyHelper`; defaults to `true` for backward compatibility. Thanks @Nyuuk.
+- **Add: per-child Claude Code environment hook** — before each query the bridge emits `claude-bridge:child-env` on the originating pi session's event bus, and listeners register a transform that returns the environment for that one child. Extensions can route one session's Claude Code traffic, for example through a proxy, without mutating `process.env`. `CLAUDE_CONFIG_DIR`, `HOME` and `USERPROFILE` keep the parent's values so children resume the session files the bridge synced. See README "Claude Code child environment".
 
 ## 0.13.3 — 2026-12-09
 

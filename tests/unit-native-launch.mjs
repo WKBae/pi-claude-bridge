@@ -16,7 +16,7 @@ const mod = await import("../src/index.js");
 const { __test } = mod;
 const handlers = {};
 let provider;
-mod.default({ on: (name, fn) => { (handlers[name] ??= []).push(fn); }, registerProvider: (_id, value) => { provider = value; } });
+mod.default({ on: (name, fn) => { (handlers[name] ??= []).push(fn); }, registerEntryRenderer: () => {}, registerProvider: (_id, value) => { provider = value; } });
 // pi's model registry stamps the provider id; the bare provider object leaves it unset.
 const model = { ...(provider.models.find((m) => m.id.includes("haiku")) ?? provider.models[0]), provider: "claude-bridge" };
 const user = (content) => ({ role: "user", content, timestamp: 1 });

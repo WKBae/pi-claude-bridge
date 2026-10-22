@@ -10,7 +10,7 @@ import activate, { __test } from "../src/index.js";
 let providerConfig;
 activate({
 	on: () => {},
-	registerProvider: (_name, config) => { providerConfig = config; },
+	registerEntryRenderer: () => {}, registerProvider: (_name, config) => { providerConfig = config; },
 	registerTool: () => {},
 });
 

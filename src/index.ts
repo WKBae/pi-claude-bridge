@@ -25,7 +25,7 @@ import { collectCarriedAttachments } from "./attachments.js";
 import { createToolServer } from "./mcp-server.js";
 import { nonSystemMessages, toBridgeContext } from "./transcript.js";
 import { forgetSessionCwd, rememberSessionCwd, rememberSummarySession, sessionCwdFor, summarySessionFor } from "./session-cwd.js";
-import { updateUsage, type SdkUsage } from "./usage.js";
+import { lastContextUsage, updateUsage, type SdkUsage } from "./usage.js";
 import { rateLimitResponse } from "./rate-limit.js";
 import { BRIDGE_VERSION, packageVersion, setTraceNotifier, traceAssertReady, traceEvent, traceId, traceInput, traceQueryStart, traceSignalId, traceSnapshot, traceStrict } from "./cache-trace.js";
 import { DEBUG, debug, makeCliDebugOptions, moduleInstanceId } from "./debug.js";
@@ -190,6 +190,24 @@ markRebuildHooks.add(markRebuildForSession);
  *  given pi session. */
 function sponsorMarkRebuildForSession(piSession: string | null, event: string): void {
 	for (const hook of markRebuildHooks) hook(piSession, event);
+}
+
+// Imported assistant records carry zero usage, which Claude Code skips when it sizes a
+// resumed session (see lastContextUsage). Stamp pi's measurement on the record imported
+// from the measured message, so Claude Code anchors there and estimates only the records
+// after it from their bytes. `uuids` is importHistory's recording for `messages`: null for
+// a message that was not imported, else the last record written for it, which can be a
+// tool result repair added after the assistant.
+function stampContextUsage(session: ReturnType<typeof createSession>, messages: Context["messages"], uuids: Recording["uuids"]): void {
+	let measured = lastContextUsage(messages);
+	while (measured && uuids[measured.index] === null) measured = lastContextUsage(messages.slice(0, measured.index));
+	if (!measured) return;
+	const uuid = uuids[measured.index];
+	const end = session.records.findIndex((r) => "uuid" in r && r.uuid === uuid);
+	const record = session.records.slice(0, end + 1).reverse().find((r): r is AssistantRecord => r.type === "assistant");
+	if (!record) return;
+	record.message.usage = measured.usage;
+	debug(`stampContextUsage: record ${record.uuid} ←`, JSON.stringify(measured.usage));
 }
 
 // Pi doesn't pass tool results directly — it appends them to the context and calls
@@ -681,6 +699,7 @@ function syncSharedSession(
 		const rest = priors.slice(compared.cutCount);
 		const replaced = transcript.slice(cut.index + 1);
 		const suffix = importHistory(session, rest, customToolNameToSdk, collectCarriedAttachments(replaced), recordedToolResults(replaced, state!.digests, rest));
+		stampContextUsage(session, rest, suffix.uuids);
 		recorded = { digests: [...recorded.digests, ...suffix.digests], uuids: [...recorded.uuids, ...suffix.uuids], cuttable: [...recorded.cuttable, ...suffix.cuttable] };
 		prefix = transcript.slice(0, cut.index + 1);
 		parentUuid = cut.uuid;
@@ -689,6 +708,7 @@ function syncSharedSession(
 		// still belong to messages pi kept unchanged.
 		const transcript = state ? readTranscript(state) : [];
 		recorded = importHistory(session, priors, customToolNameToSdk, collectCarriedAttachments(transcript), recordedToolResults(transcript, state?.digests ?? [], priors));
+		stampContextUsage(session, priors, recorded.uuids);
 	}
 	// History repair can move results ahead of a steer or drop an unmatched
 	// result. Decide from the records CC will read, not the last pi message.

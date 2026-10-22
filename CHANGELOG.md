@@ -6,6 +6,7 @@
 - **Fix: no 400 loop when the last turn converts to nothing (#248)** — A rebuilt session whose tail was thinking from another provider, or a reply cut off mid-thought, ended on a placeholder the API rejects, and every retry failed the same way. That turn is now dropped, in the provider and in AskClaude. Thanks @vnetmx.
 - **Add: `provider.disableAllHooks` (#269, #317)** — Stops Claude Code from running your `~/.claude/settings.json` and plugin hooks inside bridge turns, for setups where a pi extension runs them instead. Thanks @novarii and @voiji.
 - **Add: `provider.userSettings: false` skips `~/.claude/settings.json` (#252)** — Claude Code then runs bridge turns without the user's hooks, plugins, `env` and `apiKeyHelper`; defaults to `true` for backward compatibility. Thanks @Nyuuk.
+- **Fix: "Prompt is too long" after a session rebuild** — a rebuilt Claude Code transcript carried zero usage on every record, so Claude Code sized the whole history from its bytes and refused a long session locally, before any request reached the API or a compressing proxy. That also broke pi's overflow recovery, whose summary call failed the same way. The rebuild now writes pi's last measured context usage on the assistant record it was measured at.
 
 ## 0.13.3 — 2026-12-09
 

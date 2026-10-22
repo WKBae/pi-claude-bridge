@@ -321,3 +321,38 @@ describe("messages pi never keeps (#246)", () => {
 		assert.deepEqual(notices([turn1, turn2, turn2, turn3, turn4, turn4]), []);
 	});
 });
+
+// Claude Code skips zero usage when it sizes a resumed session, estimates the whole
+// transcript from its bytes, and refuses a long one as "Prompt is too long" unsent.
+describe("context usage on a rebuilt transcript", () => {
+	const usage = (input) => ({ input, output: 50, cacheRead: 2000, cacheWrite: 10, totalTokens: input + 2060 });
+	const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+	const stamped = (input) => ({ input_tokens: input, output_tokens: 50, cache_read_input_tokens: 2000, cache_creation_input_tokens: 10 });
+	const zero = { input_tokens: 0, output_tokens: 0 };
+	const reply = (content, usage, stopReason = "stop") => ({ role: "assistant", content, usage, stopReason, timestamp: 0 });
+	const text = (value) => [{ type: "text", text: value }];
+	const importedUsage = (messages) => openSession({ sessionId: sync(messages, "sonnet", null).sessionId, projectPath: cwd }).messages
+		.filter((m) => m.type === "assistant").map((m) => m.message.usage);
+
+	it("is pi's last measurement, on the last assistant record", () => {
+		assert.deepEqual(importedUsage([user("1"), reply(text("a"), usage(5)), user("2"), reply(text("b"), usage(7)), user("3")]), [zero, stamped(7)]);
+	});
+
+	it("stays on the measured turn when unmeasured turns follow it", () => {
+		assert.deepEqual(importedUsage([
+			user("1"), reply(text("a"), usage(7)), user("2"), reply(text("partial"), none, "error"), reply([], none, "aborted"), user("3"),
+		]), [stamped(7), zero]);
+	});
+
+	it("falls back to the previous measurement when the measured reply is not imported", () => {
+		assert.deepEqual(importedUsage([
+			user("1"), reply(text("a"), usage(5)), user("2"), reply(text("b"), usage(7)), user("3"), reply([{ type: "thinking", thinking: "unsigned" }], usage(9)), user("4"),
+		]), [zero, stamped(7)]);
+	});
+
+	it("lands on the assistant record when repair adds a result after it", () => {
+		assert.deepEqual(importedUsage([
+			user("1"), reply([{ type: "toolCall", id: "t1", name: "read", arguments: {} }], usage(7), "toolUse"), user("2"),
+		]), [stamped(7)]);
+	});
+});

@@ -1,15 +1,13 @@
 // Replay-order contract for toBridgeContext (issues #106 + terra review must-fix).
 //
-// The bridge's prompt-capture registry records ctx.getSystemPrompt(), which pi renders
-// from the canonical section builder (preamble, tools, rules, docs, addendum,
-// project_context, skills, cwd, then customs). The transcript replays section patches
+// ctx.getSystemPrompt() is rendered by pi's canonical section builder (preamble, tools,
+// rules, docs, addendum, project_context, skills, cwd, then customs). The transcript replays section patches
 // in Map order, where a deleted-then-re-added section (skills vanishes while `read` and
 // `bash` are both disabled, then returns) or a mid-session first appearance (skills
 // becomes loadable) lands at the tail instead of its canonical slot. Re-emitting in
-// canonical order keeps the replayed prompt byte-identical to the recorded key, so the
-// exact-match lookup never spuriously throws. A name pi does not rank — an extension's
-// custom section such as `mcp_servers`, or a future pi built-in — sorts after `cwd`, where
-// pi's builder puts every custom section.
+// canonical order keeps the prompt the bridge forwards byte-identical to pi's render. A
+// name pi does not rank — an extension's custom section such as `mcp_servers`, or a
+// future pi built-in — sorts after `cwd`, where pi's builder puts every custom section.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -73,8 +71,7 @@ function replayedSystemPrompt(messages) {
 describe("toBridgeContext section replay order", () => {
 	it("re-emits sections in canonical order after a delete-then-re-add reorders the Map", () => {
 		// Map replay order after the skills re-add: preamble, tools, rules, docs, cwd, skills.
-		// Canonical order puts skills before cwd. Byte-equality with the canonical render is
-		// what lets the prompt-capture exact-key lookup match.
+		// Canonical order puts skills before cwd, as in pi's render.
 		assert.equal(replayedSystemPrompt(SKILLS_REORDERED), ["P", "T", "R", "D", "S", "/w"].join("\n\n"));
 	});
 

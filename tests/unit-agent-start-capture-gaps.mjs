@@ -3,16 +3,15 @@
 /**
  * Gaps the agent_start capture does NOT close, pinned so the boundary is explicit.
  *
- * The agent_start record keys the prompt pi renders from the final before_agent_start
- * options (ctx.getSystemPrompt()), carrying the stashed portable parts. That fixes the
- * widened-dispatch case (see unit-agent-start-capture.mjs). The reported failure shapes
- * that still fall outside it:
+ * AskClaude resolves the calling agent's system prompt against the recorded captures
+ * to forward that agent's skills. The agent_start record keys the prompt pi renders
+ * from the final before_agent_start options (ctx.getSystemPrompt()), which fixes the
+ * widened-dispatch case (see unit-agent-start-capture.mjs). The shapes that still fall
+ * outside it, where AskClaude fails rather than forwarding no skills:
  *
  * 1. Tail-stripped inheritance (issue #88): a child embedding its parent prompt minus
- *    pi's per-session tail (skills catalogue, cwd footer) matches no full-prompt key, so
- *    nothing is projected for that child. The shape remains unsupported, but the
- *    sendability guard fails with its diagnostic instead of silently forwarding pi's
- *    harness. (gotgenes/pi-subagents strips the tail; elidickinson/pi-subagents embeds
+ *    pi's per-session tail (skills catalogue, cwd footer) matches no full-prompt key.
+ *    (gotgenes/pi-subagents strips the tail; elidickinson/pi-subagents embeds
  *    verbatim and is covered by the agent_start record.)
  * 2. A prompt composed entirely outside pi's before_agent_start pipeline (issue #102's
  *    pi-web-ui shape) is neither a rendered-options key, a handler-returned force
@@ -25,14 +24,13 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { PI_PREAMBLE, projectPromptCapture } from "../src/prompt-capture.js";
 import { activateWithMockPi } from "./lib/mock-pi.mjs";
 
 const { __test } = await import("../src/index.js");
 
 const section = (name, content) => `<${name}>\n${content}\n</${name}>`;
 const parentSections = [
-	`${PI_PREAMBLE}, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.`,
+	`You are a coding assistant running inside pi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.`,
 	section("tools", "- read: Read a file\n- bash: Run commands\n\nIn addition to the tools above, you may have access to other custom tools depending on the project."),
 	section("rules", "- Use bash for file operations like ls, rg, find\n- Be concise in your responses"),
 	section("docs", "Pi documentation (read only when the user asks about pi itself):\n- Main documentation: /pi/README.md"),
@@ -78,29 +76,6 @@ describe("agent_start capture — documented gaps", () => {
 		);
 	});
 
-	it("fails loudly when a recorded tail-stripped child has no inheritance edge (#88)", () => {
-		const handlers = activateWithMockPi();
-		handlers.get("before_agent_start")({ systemPrompt: PARENT_PROMPT, systemPromptOptions: {} });
-		handlers.get("agent_start")({}, { getSystemPrompt: () => PARENT_PROMPT });
-
-		// The child is recorded at both production capture boundaries, but its custom
-		// prompt contains only the tail-stripped parent shape, so no edge is matched.
-		handlers.get("before_agent_start")({
-			systemPrompt: STRIPPED_CHILD,
-			systemPromptOptions: { customPrompt: STRIPPED_CHILD },
-		});
-		handlers.get("agent_start")({}, { getSystemPrompt: () => STRIPPED_CHILD });
-
-		const capture = __test.promptCaptures.resolve(STRIPPED_CHILD);
-		assert.ok(capture, "the tail-stripped child must be recorded before projection");
-		assert.equal(capture.inherited.length, 0, "the unsupported embedding must not invent an inheritance edge");
-		assert.throws(
-			() => projectPromptCapture(capture, { skillReadTool: "none" }),
-			/prompt-capture: refusing to send this prompt/,
-			"an unmatched recorded child must fail before its harness reaches Claude Code",
-		);
-	});
-
 	it("does capture a handler-returned wholesale replacement: it resolves via the agent_start key", () => {
 		const handlers = activateWithMockPi();
 		handlers.get("before_agent_start")({ systemPrompt: "pi rendered prompt", systemPromptOptions: {} });
@@ -111,9 +86,6 @@ describe("agent_start capture — documented gaps", () => {
 
 		const capture = __test.promptCaptures.resolve("forced replacement prompt owning the request head");
 		assert.ok(capture, "the forced text becomes a capture key at agent_start");
-		// Caveat pinned by design: only the portable parts are projected for Claude Code;
-		// the forced text's own novel prose is not forwarded (forwarding pi-harness-shaped
-		// prose would trip the server's third-party gate).
 	});
 
 	it("does not rescue a prompt composed outside the before_agent_start pipeline (#102 shape)", () => {

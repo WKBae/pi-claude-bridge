@@ -5,11 +5,10 @@
  *
  * MCP tool descriptions merge into the system prompt only after their servers
  * connect — after before_agent_start. So event.systemPrompt there is the pre-widen
- * prompt, while the prompt the provider actually queries with (and that pi-subagents
- * embeds verbatim into a child via ctx.getSystemPrompt() at dispatch) is the widened
- * one. If only the pre-widen prompt is a capture key, a subagent's turn resolves
- * against nothing, falls to a verbatim side request, and ships pi's harness — which
- * trips the server's third-party plan-eligibility check ("out of extra usage").
+ * prompt, while the prompt the agent runs with (and that pi-subagents embeds verbatim
+ * into a child via ctx.getSystemPrompt() at dispatch) is the widened one. If only the
+ * pre-widen prompt is a capture key, AskClaude from that agent or its subagent
+ * resolves against nothing and fails instead of forwarding the agent's skills.
  *
  * These pin that agent_start records ctx.getSystemPrompt(), so the widened prompt
  * resolves directly and a child embedding it resolves by inheritance.
@@ -21,6 +20,13 @@ import { activateWithMockPi } from "./lib/mock-pi.mjs";
 
 const { __test } = await import("../src/index.js");
 
+const BROWSER = {
+	name: "browser",
+	description: "browser description",
+	filePath: "/skills/browser/SKILL.md",
+	baseDir: "/skills/browser",
+	sourceInfo: { source: "test", scope: "temporary", origin: "top-level" },
+};
 const PRE_WIDEN = "You are pi.\n# Tools\n- read: Read a file\n\npi packages (docs/packages.md)";
 // Same prefix, then the MCP tool descriptions that only appear post-connect.
 const WIDENED = "You are pi.\n# Tools\n- read: Read a file\n- Agent: Launch a subagent with a very long description ... \n\npi packages (docs/packages.md)";
@@ -52,36 +58,34 @@ describe("agent_start widened-prompt capture", () => {
 		// pi-subagents embeds the widened parent prompt verbatim as the child's prefix.
 		const child = `${WIDENED}\n\n<sub_agent_context>be concise</sub_agent_context>\n\n<active_agent name="worker"/>`;
 		const resolved = __test.promptCaptures.resolveOrDerive(child);
-		assert.ok(resolved, "child embedding the widened parent must resolve, not fall to a side request");
+		assert.ok(resolved, "child embedding the widened parent must resolve");
 		assert.ok(
 			resolved.inherited.length >= 1,
 			"resolution must be via an inheritance edge onto the widened parent capture",
 		);
 	});
 
-	it("carries the stashed portable parts onto the widened key", () => {
+	it("carries the stashed skills onto the widened key", () => {
 		const handlers = activateWithMockPi();
-		const contextFiles = [{ path: "/AGENTS.md", content: "project rules" }];
 		handlers.get("before_agent_start")({
 			systemPrompt: PRE_WIDEN,
-			systemPromptOptions: { contextFiles, skills: [], selectedTools: ["read"] },
+			systemPromptOptions: { skills: [BROWSER], selectedTools: ["read"] },
 		});
 		handlers.get("agent_start")({}, { getSystemPrompt: () => WIDENED });
 
 		const capture = __test.promptCaptures.resolve(WIDENED);
 		assert.ok(capture, "widened key must be recorded");
-		assert.deepEqual(capture.contextFiles, [{ path: "/AGENTS.md", content: "project rules" }],
-			"the widened capture must carry the before_agent_start context files, not empty ones");
+		assert.deepEqual(capture.skills, [BROWSER],
+			"the widened capture must carry the before_agent_start skills, not empty ones");
 	});
 });
 
 describe("turn_start prompt capture", () => {
-	it("re-keys a prompt rebuilt between turns with the stashed portable parts", () => {
+	it("re-keys a prompt rebuilt between turns with the stashed skills", () => {
 		const handlers = activateWithMockPi();
-		const contextFiles = [{ path: "/AGENTS.md", content: "project rules" }];
 		handlers.get("before_agent_start")({
 			systemPrompt: PRE_WIDEN,
-			systemPromptOptions: { contextFiles, skills: [], selectedTools: ["read"] },
+			systemPromptOptions: { skills: [BROWSER], selectedTools: ["read"] },
 		});
 		handlers.get("agent_start")({}, { getSystemPrompt: () => WIDENED });
 
@@ -92,8 +96,8 @@ describe("turn_start prompt capture", () => {
 
 		const capture = __test.promptCaptures.resolve(turnTwo);
 		assert.ok(capture, "the rebuilt prompt must resolve after turn_start");
-		assert.deepEqual(capture.contextFiles, [{ path: "/AGENTS.md", content: "project rules" }],
-			"the mid-run capture must carry the stashed portable parts");
+		assert.deepEqual(capture.skills, [BROWSER],
+			"the mid-run capture must carry the stashed skills");
 	});
 
 	it("is idempotent when the same prompt is re-fired", () => {

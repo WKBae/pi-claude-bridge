@@ -17,14 +17,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFauxCore, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, formatSkillsForPrompt, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { PI_PREAMBLE, projectPromptCapture } from "../src/prompt-capture.js";
 import { activateWithMockPi } from "./lib/mock-pi.mjs";
 
 const { default: activate, __test } = await import("../src/index.js");
 
 const section = (name, content) => `<${name}>\n${content}\n</${name}>`;
 const BASE = [
-	`${PI_PREAMBLE}, a coding agent harness. Idle-base fixture.`,
+	"You are a coding assistant running inside pi, a coding agent harness. Idle-base fixture.",
 	section("tools", "- read: Read a file\n- bash: Run idle-base commands"),
 	section("project_context", "Project-specific instructions and guidelines:\n\n<project_instructions path=\"/AGENTS.md\">\nproject rules\n</project_instructions>"),
 	section("cwd", "/idle-base"),
@@ -39,7 +38,6 @@ function runParent(handlers) {
 	handlers.get("before_agent_start")({
 		systemPrompt: RUN,
 		systemPromptOptions: {
-			contextFiles: [{ path: "/AGENTS.md", content: "project rules" }],
 			skills: [],
 			selectedTools: ["read", "bash"],
 			sections: { acp_delegate: DELEGATE },
@@ -64,12 +62,6 @@ describe("agent_settled idle prompt capture", () => {
 		assert.ok(resolved, "the side session's prompt must resolve");
 		assert.equal(resolved.inherited.length, 1);
 		assert.equal(resolved.inherited[0].parent.assembledPrompt, BASE, "the child inherits from the idle prompt");
-
-		const projected = projectPromptCapture(resolved, { skillReadTool: "none" });
-		assert.match(projected, /project rules/, "the idle capture carries the stashed context files");
-		assert.match(projected, new RegExp(BTW), "the side session's addendum is carried through");
-		assert.doesNotMatch(projected, new RegExp(PI_PREAMBLE), "pi's harness is replaced by the portable parts");
-		assert.doesNotMatch(projected, /<acp_delegate>/, "a per-run section is not attributed to the idle prompt");
 	});
 
 	it("is idempotent when the same idle prompt settles again", () => {
@@ -90,7 +82,6 @@ describe("agent_settled idle prompt capture", () => {
 		const resolved = __test.promptCaptures.resolveOrDerive(btwChild(RUN));
 		assert.equal(resolved.inherited.length, 1);
 		assert.equal(resolved.inherited[0].parent.assembledPrompt, RUN, "the longest embedded key wins");
-		assert.match(projectPromptCapture(resolved, { skillReadTool: "none" }), /<acp_delegate>/);
 	});
 
 	it("attaches only the stashed skills the idle prompt lists", () => {
@@ -111,7 +102,7 @@ describe("agent_settled idle prompt capture", () => {
 		const hidden = { ...skill("idle-hidden-skill"), disableModelInvocation: true };
 		handlers.get("before_agent_start")({
 			systemPrompt: RUN,
-			systemPromptOptions: { contextFiles: [], skills: [base, runOnly, hidden], selectedTools: ["bash"] },
+			systemPromptOptions: { skills: [base, runOnly, hidden], selectedTools: ["bash"] },
 		});
 
 		const listed = `${BASE}${formatSkillsForPrompt([base])}`;
@@ -169,10 +160,6 @@ it("real pi: a side session opened after a run resolves against the idle prompt"
 		const child = `${idle}\n\n<addendum>\nidle-base real side question\n</addendum>\n\n<cwd>\n${cwd}\n</cwd>`;
 		const resolved = __test.promptCaptures.resolveOrDerive(child);
 		assert.equal(resolved.inherited[0]?.parent.assembledPrompt, idle);
-		const projected = projectPromptCapture(resolved, { skillReadTool: "none" });
-		assert.match(projected, /idle-base real project rules/);
-		assert.match(projected, /idle-base real side question/);
-		assert.doesNotMatch(projected, new RegExp(PI_PREAMBLE));
 	} finally {
 		if (session) await session.extensionRunner.emit({ type: "session_shutdown" });
 		session?.dispose();

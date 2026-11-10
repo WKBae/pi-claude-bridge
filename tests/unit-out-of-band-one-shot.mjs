@@ -1,10 +1,9 @@
 /**
- * An extension calling the model outside any pi agent turn sends its own system prompt,
- * so projection has nothing to forward and the live path used to fail the call with
- * "prompt-capture: no capture". A call may ask one question or be one step of the
- * extension's own tool loop. Both now run in an isolated
- * CC process, and only when the call cannot be a pi turn: no session id the bridge's hooks
- * reported, a prompt no capture accounts for, and no tool result a live query is parked on.
+ * An extension calling the model outside any pi agent turn sends its own system prompt.
+ * A call may ask one question or be one step of the extension's own tool loop. Both run
+ * in an isolated CC process, out of the shared session a live query may be waiting on,
+ * and only when the call cannot be a pi turn: no session id the bridge's hooks reported,
+ * a prompt no capture accounts for, and no tool result a live query is parked on.
  *
  * The live path must keep every other shape, so each guard is asserted from the side
  * that must NOT take the isolated route.
@@ -24,7 +23,7 @@ delete process.env.CLAUDE_BRIDGE_DEBUG;
 process.on("exit", () => rmSync(tmpRoot, { recursive: true, force: true }));
 
 const { default: activate, __test } = await import("../src/index.js");
-const { PromptCaptures, PI_PREAMBLE } = await import("../src/prompt-capture.js");
+const { PromptCaptures } = await import("../src/prompt-capture.js");
 const { QueryContext } = await import("../src/query-state.js");
 const { openSession } = await import("cc-session-io");
 
@@ -92,7 +91,7 @@ describe("prompt capture canResolve", () => {
 	it("agrees with resolveOrDerive on every route it answers", () => {
 		const promptCaptures = __test.promptCaptures;
 		const known = "a recorded prompt for the canResolve comparison";
-		promptCaptures.record(known, { custom: known, contextFiles: [], skills: [] });
+		promptCaptures.record(known, { custom: known, skills: [] });
 
 		assert.equal(promptCaptures.canResolve(known), true, "an exact key resolves");
 		assert.ok(promptCaptures.resolveOrDerive(known), "and resolveOrDerive returns it");
@@ -106,10 +105,10 @@ describe("prompt capture canResolve", () => {
 		// though no key equals the prompt at that moment.
 		const bounded = new PromptCaptures(2);
 		const parent = "parent prompt kept alive by its child";
-		bounded.record(parent, { custom: parent, contextFiles: [], skills: [] });
+		bounded.record(parent, { custom: parent, skills: [] });
 		// The child embeds the parent verbatim, which is what holds the parent node.
-		bounded.record("child prompt", { custom: `${parent}\nchild only text`, contextFiles: [], skills: [] });
-		bounded.record("unrelated", { custom: "unrelated", contextFiles: [], skills: [] });
+		bounded.record("child prompt", { custom: `${parent}\nchild only text`, skills: [] });
+		bounded.record("unrelated", { custom: "unrelated", skills: [] });
 		assert.equal(bounded.resolve(parent), undefined, "precondition: the key is gone");
 		assert.equal(bounded.canResolve(parent), true, "a reachable capture still resolves");
 		assert.ok(bounded.resolveOrDerive(parent));
@@ -121,7 +120,7 @@ describe("prompt capture canResolve", () => {
 });
 
 describe("an out-of-band one-shot", () => {
-	it("runs in an isolated CC process instead of failing the capture lookup", async () => {
+	it("runs in an isolated CC process", async () => {
 		// Seed a live shared session: without one, "untouched" would hold for any
 		// implementation, including one that syncs. The one-shot must leave it alone.
 		__test.setSharedSession(null, { sessionId: "cc-session-kept", cursor: 3, cwd: "/somewhere" });
@@ -214,21 +213,18 @@ describe("an out-of-band one-shot", () => {
 });
 
 describe("shapes that must stay on the live path", () => {
-	/** The live path's own refusal: no query starts and the turn ends on the stream. */
-	const assertLivePathRefused = async (context, options) => {
-		const result = await call(context, options).result();
-		assert.equal(result.stopReason, "error");
-		assert.match(result.errorMessage, /prompt-capture: no capture/);
-		assert.equal(calls.length, 0, "the isolated path must not run");
-		assert.equal(__test.activeQueryContexts.size, 0);
-	};
-
-	it("keeps a turn of a session the bridge has seen on the live path", async () => {
+	it("keeps a turn of a session the bridge has seen on the live path", () => {
 		fire("turn_start", "pi-session");
-		await assertLivePathRefused(
-			{ systemPrompt: ONE_SHOT_SYSTEM, messages: [user("hi")] },
-			{ sessionId: "pi-session" },
-		);
+		const context = { systemPrompt: ONE_SHOT_SYSTEM, messages: [user("hi")] };
+		assert.equal(__test.isOutOfBandCall(context, { sessionId: "pi-session" }), false);
+		assert.equal(__test.isOutOfBandCall(context, { sessionId: "unseen-routing-id" }), true, "the same call from an unseen id is out of band");
+	});
+
+	it("keeps a prompt a capture boundary recorded on the live path", () => {
+		const recorded = "a pi agent prompt recorded at turn_start";
+		__test.promptCaptures.record(recorded, { custom: recorded, skills: [] });
+		const sideSession = { systemPrompt: `${recorded}\n\n<addendum>\nside question\n</addendum>`, messages: [user("hi")] };
+		assert.equal(__test.isOutOfBandCall(sideSession, { sessionId: "unseen-routing-id" }), false, "a prompt embedding a recorded one is a pi agent's");
 	});
 
 	it("keeps a session seen at turn_start live until session_shutdown", () => {
@@ -275,15 +271,15 @@ describe("shapes that must stay on the live path", () => {
 		const diag = [];
 		const captures = new PromptCaptures(2, (d) => diag.push(d));
 		const recorded = "a prompt this registry recorded";
-		captures.record(recorded, { custom: recorded, contextFiles: [], skills: [] });
-		captures.record("another recorded prompt", { custom: "another recorded prompt", contextFiles: [], skills: [] });
+		captures.record(recorded, { custom: recorded, skills: [] });
+		captures.record("another recorded prompt", { custom: "another recorded prompt", skills: [] });
 
 		// Recency is observable through eviction: at size 2, one more write drops exactly
 		// the least recently used key. If canResolve touched its match, that would be the
 		// other key — which is what an eviction of live policy would look like.
 		const other = "another recorded prompt";
 		assert.equal(captures.canResolve(recorded), true, "a recorded prompt resolves");
-		captures.record("one more", { custom: "one more", contextFiles: [], skills: [] });
+		captures.record("one more", { custom: "one more", skills: [] });
 		// `recorded` was recorded first, so it is the one an untouched registry drops. If
 		// canResolve had touched it, it would have moved to the newest end and `other`
 		// would be the casualty instead.
@@ -292,32 +288,6 @@ describe("shapes that must stay on the live path", () => {
 
 		assert.equal(captures.canResolve("a prompt nobody recorded"), false);
 		assert.deepEqual(diag, [], "a routing check writes no diagnostic");
-	});
-
-	it("declines a prompt that carries pi's own harness, which the one-shot route must not forward", async () => {
-		// The routing check must not become a way around the sendability guard: this text
-		// is exactly what assertSendablePrompt refuses on the live path, and forwarding it
-		// to CC is a 400 or a charge to the user's extra usage.
-		const context = {
-			systemPrompt: `${PI_PREAMBLE}, a coding agent harness. You help users.`,
-			messages: [user("hi")],
-		};
-		assert.equal(__test.isOutOfBandCall(context, undefined), false, "pi's harness keeps the live refusal");
-		assert.equal(__test.isOutOfBandCall(context, { sessionId: "f3b1c2d4-routing-id" }), false, "so does an unseen routing id");
-
-		const result = await call(context, {}).result();
-		assert.equal(result.stopReason, "error");
-		assert.match(result.errorMessage, /prompt-capture: no capture/);
-		assert.equal(calls.length, 0, "no query starts for a prompt the guard refuses");
-	});
-
-	it("declines the phrase pair Claude Code's subscription gate rejects", async () => {
-		const context = {
-			systemPrompt: "Read docs/custom-provider.md and docs/packages.md before answering.",
-			messages: [user("hi")],
-		};
-		assert.equal(__test.isOutOfBandCall(context, undefined), false);
-		assert.equal(calls.length, 0);
 	});
 
 	it("runs a call carrying a routing id no hook reported, as pi-btw sends", async () => {

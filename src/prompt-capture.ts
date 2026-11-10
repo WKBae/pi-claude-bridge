@@ -1,20 +1,11 @@
 import type { Skill } from "@earendil-works/pi-coding-agent";
-import { formatProjectContext } from "./agents-md.js";
-import { debugLogPath } from "./log-paths.js";
-import { renderSkillsBlock, type SkillReadTool } from "./skills.js";
 
-// What pi assembled for one agent, kept so the bridge can append only the
-// portable parts after Claude Code's own preset.
+// What pi assembled for one agent, kept so AskClaude can forward the skills visible
+// to the calling agent, including skills it inherits through an embedded parent prompt.
 
 export type PromptCaptureInput = {
 	custom?: string;
-	append?: string;
-	contextFiles: { path: string; content: string }[];
 	skills: Skill[];
-	/** Custom prompt sections from `systemPromptOptions.sections`, raw content keyed by
-	 *  section name. pi renders each one as `<name>\ncontent\n</name>` after the built-in
-	 *  sections; the projection does the same. */
-	sections?: Record<string, string>;
 };
 
 type InheritedPrompt = {
@@ -82,18 +73,12 @@ export class PromptCaptures {
 		const capture = existing ?? {
 			...input,
 			assembledPrompt: systemPrompt,
-			contextFiles: [],
 			skills: [],
 			inherited: [],
 		};
 
 		capture.custom = input.custom;
-		capture.append = input.append;
-		capture.contextFiles = input.contextFiles.map((file) => ({ ...file }));
 		capture.skills = [...input.skills];
-		// Copied, not referenced: the caller's systemPromptOptions is a live object that
-		// later before_agent_start handlers mutate.
-		capture.sections = { ...input.sections };
 		capture.source = source;
 		if (!existing || customChanged) {
 			capture.inherited = this.findInheritedPrompts(systemPrompt, input.custom);
@@ -129,25 +114,21 @@ export class PromptCaptures {
 	}
 
 	/**
-	 * The capture to project for one query, for both the provider and AskClaude.
+	 * The capture whose skills an AskClaude call forwards.
 	 *
 	 * An exact key is the normal case. A prompt that only *embeds* known prompts —
 	 * anything that wrapped what Pi assembled after we recorded it — resolves to a
-	 * transient descendant over the whole prompt, so projection swaps each embedded
-	 * capture for its portable parts and carries everything around them through
-	 * unchanged. That surrounding text belongs to whatever did the wrapping, and
-	 * dropping it would be exactly the silent instruction loss this exists to
-	 * prevent. The descendant is not retained — its key is not ours to own.
+	 * transient descendant over the whole prompt that inherits each embedded
+	 * capture's skills. The descendant is not retained — its key is not ours to own.
 	 *
 	 * Throws when a prompt can be accounted for by neither route. Returning an empty
-	 * capture instead would hand Claude Code a turn with none of the user's context
-	 * files, skills, custom prompt or append text, and say so only in a debug line —
-	 * silently discarding policy the user wrote down. A failed turn is recoverable;
-	 * a turn that quietly ignored its instructions is not.
+	 * capture instead would send Claude Code none of the agent's skills and say so
+	 * only in a debug line. A failed call is recoverable; one that quietly dropped
+	 * the skills is not.
 	 *
 	 * `canResolve` answers whether this call would succeed. A route added here belongs
-	 * there too, or a caller deciding whether to forward a prompt will disagree with
-	 * the call that forwards it.
+	 * there too, or a caller deciding how to route a prompt will disagree with the call
+	 * that resolves it.
 	 */
 	resolveOrDerive(systemPrompt?: string): PromptCapture | undefined {
 		if (!systemPrompt) return undefined;
@@ -168,12 +149,11 @@ export class PromptCaptures {
 		}
 
 		// Inheritance must be tried before any tolerance/adoption route. A sub-agent
-		// child that embeds its parent's prompt verbatim contains every portable part
-		// of the parent's capture, so an "adopt the capture whose portable parts all
+		// child that embeds its parent's prompt verbatim contains every recorded part
+		// of the parent's capture, so an "adopt the capture whose recorded parts all
 		// appear here" heuristic (as drafted in upstream PR #76's findPortableMatch)
 		// placed above this route would match first, re-key the PARENT's capture under
-		// the child's prompt, and silently drop the child's wrapper text — exactly the
-		// instruction loss the throw exists to prevent. If such a route is ever added,
+		// the child's prompt, and silently drop the child's own skills. If such a route is ever added,
 		// it belongs below this block.
 		const embedded = this.findInheritedPrompts(systemPrompt, systemPrompt);
 		if (embedded.length === 0) {
@@ -191,7 +171,7 @@ export class PromptCaptures {
 					`prompt-capture: this ${systemPrompt.length}-char prompt is the ${truncated.key.length}-char capture recorded at `
 					+ `${truncated.source ?? "an unknown boundary"} with its final ${truncated.key.length - systemPrompt.length} chars missing. `
 					+ `That shape matches pi#5581: an extension-triggered idle turn (sendMessage with triggerTurn) skips before_agent_start, `
-					+ `so the prompt lacks that turn's extension additions. The turn fails; the next user-typed turn resolves normally. `
+					+ `so the prompt lacks that turn's extension additions. The call fails; the next user-typed turn resolves normally. `
 					+ `Workaround: when idle, send a user message instead of triggerTurn.`,
 				);
 			}
@@ -199,7 +179,7 @@ export class PromptCaptures {
 				`prompt-capture: no capture for this ${systemPrompt.length}-char system prompt, and it embeds none of the ${this.captures.size} known. `
 				+ `Closest known match diverges at offset ${matches[0]?.firstDivergent ?? "?"} `
 				+ `(${matches.length ? matches[0].key.length : 0}-char key${matches[0]?.source ? `, last recorded at ${matches[0].source}` : ""}). `
-				+ `Claude Code would receive none of this turn's context files, skills or custom instructions. `
+				+ `AskClaude would receive none of this agent's skills. `
 				+ `When the divergence sits at a section's opening tag, the capture and this prompt disagree about that section — `
 				+ `pi's mcp_servers since pi 0.99.2, or one an extension added. `
 				+ `Otherwise an extension loaded after claude-bridge rewrote the system prompt from before_agent_start — `
@@ -208,10 +188,7 @@ export class PromptCaptures {
 			);
 		}
 
-		// `custom` is the prompt itself and the edges keep their original offsets, so
-		// projectCustom substitutes the embedded captures in place and preserves every
-		// byte between and around them.
-		return { assembledPrompt: systemPrompt, custom: systemPrompt, contextFiles: [], skills: [], inherited: embedded };
+		return { assembledPrompt: systemPrompt, custom: systemPrompt, skills: [], inherited: embedded };
 	}
 
 	/** Whether `resolveOrDerive` would return a capture for this prompt instead of throwing.
@@ -283,35 +260,15 @@ export class PromptCaptures {
 	}
 }
 
-/** Pi's own preamble, the first section of every prompt pi renders for a session
- *  without a custom prompt. Machine-generated, so operator text never carries it;
- *  forwarding it makes Claude Code's subscription path read the request as a
- *  third-party app. */
-export const PI_PREAMBLE = "You are an expert coding assistant operating inside pi";
-
-/** Both doc paths from pi's documentation-routing line. Anthropic's subscription gate
- *  rejects a system prompt carrying both, while either alone passes (issues #883, #88). */
-const ANTHROPIC_THIRD_PARTY_TRIGGERS = ["docs/custom-provider.md", "docs/packages.md"];
-
-/** One piece of the append, named so a refusal can say where it found the text. */
-type PromptPart = { label: string; text: string };
-
 const SHARED_CAPTURES_KEY = Symbol.for("claude-bridge:promptCaptures");
 
-/** Isolated agents re-evaluate this module; a process-wide instance lets the pinned
- *  stream resolve their captures (issue #64). The first instance's onDiagnose wins —
+/** Isolated agents re-evaluate this module; a process-wide instance lets AskClaude
+ *  resolve their captures (issue #64). The first instance's onDiagnose wins —
  *  later callers reuse the instance as-is. Never cleared at session_shutdown: identical
- *  keys carry identical portable parts, so cross-session reuse is safe. */
+ *  keys carry identical recorded parts, so cross-session reuse is safe. */
 export function sharedPromptCaptures(onDiagnose?: (diagnostic: PromptCaptureDiagnostic) => void): PromptCaptures {
 	const globals = globalThis as Record<symbol, PromptCaptures | undefined>;
 	return (globals[SHARED_CAPTURES_KEY] ??= new PromptCaptures(256, onDiagnose));
-}
-
-export function projectPromptCapture(
-	capture: PromptCapture,
-	options: { skillReadTool: SkillReadTool },
-): string | undefined {
-	return projectCapture(capture, options, new Set());
 }
 
 /** Skills visible through inherited prompts, ancestor first and once per file. */
@@ -337,105 +294,4 @@ export function collectPromptSkills(capture: PromptCapture): Skill[] {
 
 	visit(capture);
 	return result;
-}
-
-function projectCapture(
-	capture: PromptCapture,
-	options: { skillReadTool: SkillReadTool },
-	visiting: Set<PromptCapture>,
-): string | undefined {
-	if (visiting.has(capture)) throw new Error("Cyclic prompt inheritance");
-	visiting.add(capture);
-	try {
-		const inheritedSkillPaths = new Set(
-			capture.inherited.flatMap((edge) => collectPromptSkills(edge.parent).map((skill) => skill.filePath)),
-		);
-		const ownSkillPaths = new Set<string>();
-		const ownSkills = capture.skills.filter((skill) => {
-			if (skill.disableModelInvocation || inheritedSkillPaths.has(skill.filePath) || ownSkillPaths.has(skill.filePath)) {
-				return false;
-			}
-			ownSkillPaths.add(skill.filePath);
-			return true;
-		});
-
-		const custom = projectCustom(capture, options, visiting);
-		const parts: PromptPart[] = [];
-		const context = formatProjectContext(capture.contextFiles);
-		if (context) parts.push({ label: "the project context block", text: context });
-		const skills = renderSkillsBlock(ownSkills, options.skillReadTool);
-		if (skills) parts.push({ label: "the skills block", text: skills });
-		if (custom) parts.push({ label: "the custom prompt", text: custom });
-		if (capture.append) parts.push({ label: "the appended instructions", text: capture.append });
-		// pi's builder renders custom sections last, after `cwd` — the one built-in section
-		// with nothing portable to forward — so they follow the append here.
-		for (const [name, content] of Object.entries(capture.sections ?? {})) {
-			if (!content) continue;
-			parts.push({ label: `the ${name} section`, text: `<${name}>\n${content}\n</${name}>` });
-		}
-		assertSendablePrompt(parts, capture);
-		return parts.length > 0 ? parts.map((part) => part.text).join("\n\n") : undefined;
-	} finally {
-		visiting.delete(capture);
-	}
-}
-
-function assertSendablePrompt(parts: readonly PromptPart[], capture: PromptCapture): void {
-	const findings = parts.flatMap(({ label, text }) => unsendableFindings(text, label));
-	if (findings.length === 0) return;
-
-	throw new Error([
-		"prompt-capture: refusing to send this prompt. Claude Code's Anthropic path reads a request",
-		"  carrying pi's harness, or the phrase pair its subscription gate rejects, as a third-party",
-		"  app: it fails with 400 or is billed as extra usage.",
-		...findings.map((finding) => `  Found: ${finding}.`),
-		`  Capture: ${capture.source ?? "unknown"}, ${capture.inherited.length} inherited capture(s) substituted.`,
-		"  If this came from an inherited pi prompt, see README \"Compatibility with other extensions\".",
-		"  If it is your own text, reword or remove it. CLAUDE_BRIDGE_DEBUG=1 writes the full prompt to",
-		`  ${debugLogPath()}.`,
-	].join("\n"));
-}
-
-/** The parts of a prompt Claude Code's Anthropic path reads as a third-party app, named
- *  for a diagnostic; empty when the prompt is safe to send. Used by `assertSendablePrompt`
- *  for prompts the bridge assembled itself, and by the routing check for a prompt an
- *  extension brought along — the same text trips the same gate whichever path carries it,
- *  and the one-shot route must not be a way around the refusal. */
-export function unsendableFindings(text: string, label: string): string[] {
-	const findings: string[] = [];
-	const offset = preambleAtLineStart(text);
-	if (offset !== -1) {
-		findings.push(`pi's preamble ("${PI_PREAMBLE}") in ${label}, at offset ${offset} of ${text.length} chars`);
-	}
-	// The pair has to co-occur in one part; the two phrases split across parts are not detected.
-	if (ANTHROPIC_THIRD_PARTY_TRIGGERS.every((trigger) => text.includes(trigger))) {
-		findings.push(`${ANTHROPIC_THIRD_PARTY_TRIGGERS.join(" and ")} in ${label}`);
-	}
-	return findings;
-}
-
-/** Offset of pi's preamble at the start of a line, or -1. Mid-line mentions are someone
- *  describing pi's prompt, not pi's prompt. */
-function preambleAtLineStart(text: string): number {
-	for (let offset = text.indexOf(PI_PREAMBLE); offset !== -1; offset = text.indexOf(PI_PREAMBLE, offset + PI_PREAMBLE.length)) {
-		if (offset === 0 || text[offset - 1] === "\n") return offset;
-	}
-	return -1;
-}
-
-function projectCustom(
-	capture: PromptCapture,
-	options: { skillReadTool: SkillReadTool },
-	visiting: Set<PromptCapture>,
-): string | undefined {
-	if (!capture.custom || capture.inherited.length === 0) return capture.custom;
-
-	let result = "";
-	let cursor = 0;
-	for (const edge of capture.inherited) {
-		result += capture.custom.slice(cursor, edge.start);
-		result += projectCapture(edge.parent, options, visiting) ?? "";
-		cursor = edge.end;
-	}
-	return result + capture.custom.slice(cursor);
 }

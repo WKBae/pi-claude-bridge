@@ -13,7 +13,7 @@ import { QueryProcess } from "./query-process.js";
 import { readTranscript, resolveRecordingCut, savePrefixSession } from "./session-transcript.js";
 import { debugLogPath, diagLogPath } from "./log-paths.js";
 import { applyLongContext, buildModels, claudeCodeModelId, type LongContextSettings, resolveModel as _resolveModel } from "./models.js";
-import { MCP_SERVER_NAME, MCP_TOOL_PREFIX, renderSkillsBlock, skillsListedIn } from "./skills.js";
+import { MCP_SERVER_NAME, MCP_TOOL_PREFIX, renderSkillsBlock, rewriteSkillsSection, skillsListedIn } from "./skills.js";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.js";
 import { extractAllToolResults as _extractAllToolResults, type McpResult } from "./extract-tool-results.js";
 import { digestMessage, digestMessages } from "./message-digests.js";
@@ -22,13 +22,7 @@ import { deleteSessionState, loadSessionState, saveSessionState } from "./sessio
 import { QueryContext, type AssistantStep } from "./query-state.js";
 import { makePromptStream, userMessage, type PromptStream } from "./prompt-stream.js";
 import { claudeCodeSettings, loadConfig, markAskClaudeDeprecationNoticeShown, markStartupNoticeShown, type Config } from "./config.js";
-import {
-	collectPromptSkills,
-	projectPromptCapture,
-	sharedPromptCaptures,
-	unsendableFindings,
-	type PromptCapture,
-} from "./prompt-capture.js";
+import { collectPromptSkills, sharedPromptCaptures } from "./prompt-capture.js";
 import { collectCarriedAttachments } from "./attachments.js";
 import { createToolServer } from "./mcp-server.js";
 import { buildActionSummary, type ToolCallState } from "./askclaude-ui.js";
@@ -566,26 +560,21 @@ type IsolatedRunMode = "summary" | "one-shot";
 
 /** An extension calling the model outside any pi agent turn, either to ask one question
  *  or as one step of a tool loop it runs itself, calling back with the tool results it
- *  gathered. The prompt is the extension's own, so no capture boundary recorded it and
- *  projection has nothing to forward: without this route the call fails with
- *  "prompt-capture: no capture".
+ *  gathered. The prompt is the extension's own and the call belongs to no pi conversation,
+ *  so it runs in an isolated CC process that leaves the shared session, which a live query
+ *  may be waiting on, untouched.
  *
  *  Each condition is what keeps a real turn off this route rather than a guess about the
  *  caller. Pi passes the turn's session to `streamSimple`, but extensions pass routing ids
  *  of their own there too, so a session id counts as a pi conversation only once the
- *  bridge's hooks reported it (`session_start`, `turn_start`); an unresolvable prompt is exactly
- *  the case the live path cannot serve; and a tool result some live query is parked on
- *  belongs to that query, whatever prompt arrives with it.
- *
- *  A prompt carrying pi's own harness is refused here rather than forwarded: the live path
- *  reaches it through `projectPromptCapture`, whose sendability check would reject it, and
- *  this route must not become the way that text gets out. It stays on the live path,
- *  which fails it loudly with the diagnostic instead of a 400 or an extra-usage bill. */
+ *  bridge's hooks reported it (`session_start`, `turn_start`); a prompt a capture boundary
+ *  recorded, or one embedding it, is a pi agent's prompt, such as a side session reusing
+ *  ctx.getSystemPrompt(); and a tool result some live query is parked on belongs to that
+ *  query, whatever prompt arrives with it. */
 function isOutOfBandCall(context: Context, options: SimpleStreamOptions | undefined): boolean {
 	if (options?.sessionId && isSeenSession(options.sessionId)) return false;
 	if (!context.systemPrompt) return false;
 	if (context.messages.length === 0) return false;
-	if (unsendableFindings(context.systemPrompt, "this prompt").length > 0) return false;
 	if (promptCaptures.canResolve(context.systemPrompt)) return false;
 	if (activeQueryContexts.size > 0) {
 		const { results } = _extractAllToolResults(context.messages as unknown as Array<{ role: string; [key: string]: unknown }>);
@@ -2162,8 +2151,8 @@ function dropParkedQuery(c: QueryContext): void {
 function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: SimpleStreamOptions): AssistantMessageEventStream {
 	showStartupNoticeOnce();
 	// pi hands providers a transcript (prompt/tools folded into system messages) — fold it
-	// back out to the prompt/tools fields every syncSharedSession call and
-	// prompt-capture lookup below assumes (issue #106).
+	// back out to the prompt/tools fields every syncSharedSession call and the forwarded
+	// system prompt below assume (issue #106).
 	const traceCallId = traceId("call");
 	const sourceContext = context;
 	context = toBridgeContext(context);
@@ -2310,40 +2299,16 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 	const queryCtx = new QueryContext();
 	debug(`provider: fresh query setup, isReentrant=${isReentrant}, activeContexts=${activeQueryContexts.size}`);
 
-	// Resolved first: an unaccountable system prompt fails this query before anything
-	// is claimed or reset, leaving no half-built query behind — in particular no stream
-	// claimed on the shared context that nobody will ever end.
 	const { mcpTools, customToolNameToSdk, customToolNameToPi } = resolveMcpTools(context, askClaudeToolName);
-	// Build from what Pi loaded for this run, so `--no-context-files` and
-	// `--no-skills` reach Claude Code by leaving nothing to forward. A sub-agent's
-	// custom override embeds its parent's assembled Pi prompt; recursive projection
-	// replaces that exact inherited prompt with its already-safe portable parts.
-	// Derive the key from the transcript replay (toBridgeContext), NOT from the
-	// recorded keys: under a forced prompt the transcript head is projected via
-	// transformContext after turn_start, so ctx.getSystemPrompt() is not the head.
-	let promptCapture: PromptCapture | undefined;
-	let systemPromptAppend: string | undefined;
-	try {
-		traceAssertReady();
-		promptCapture = promptCaptures.resolveOrDerive(context.systemPrompt);
-		systemPromptAppend = promptCapture
-			? projectPromptCapture(promptCapture, {
-				skillReadTool: mcpTools.some((tool) => tool.name === "read") ? "mcp" : "none",
-			})
-			: undefined;
-	} catch (err) {
-		// resolveOrDerive and projectPromptCapture throw to stop a turn that would lose
-		// its instructions or leak pi's harness text. Report it on the stream, as pi-ai's
-		// provider contract expects, so any caller — not only pi's agent loop, which
-		// catches a throw — sees a failed turn rather than a synchronous exception.
-		diagDump("prompt_capture_unresolved", {
-			promptChars: context.systemPrompt?.length ?? 0,
-			knownKeys: promptCaptures.size,
-			reentrantUserQuery: isReentrantUserQuery,
-			error: errorMessage(err),
-		});
-		return failBeforeQuery(err);
-	}
+	// Checked first: a failure here leaves no half-built query behind — in particular
+	// no stream claimed on the shared context that nobody will ever end.
+	try { traceAssertReady(); } catch (err) { return failBeforeQuery(err); }
+	// Pi's assembled prompt is the whole system prompt. Claude Code's native tools are
+	// off on this path and pi's tools are served over MCP, so pi's prompt describes the
+	// tools the model actually has. The prompt already reflects `--system-prompt`,
+	// `--no-context-files` and `--no-skills`. The skills catalogue names pi's skill
+	// reader, which Claude Code exposes under its MCP name.
+	const systemPrompt = rewriteSkillsSection(context.systemPrompt ?? "", mcpTools.map((tool) => tool.name));
 
 	queryCtx.piSessionId = options?.sessionId ?? null;
 	queryCtx.resetTurnState(model);
@@ -2452,7 +2417,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		const childEnv = traceQueryStart(traceQueryId, {
 			kind: "provider", callId: traceCallId, piSessionId, reentrant: isReentrant, resume: resumeSessionId ?? null,
 			model: cliModel, effort: effort ?? null, servedToolNames: Object.fromEntries(customToolNameToSdk), mcpTools: mcpTools.map((t) => t.name),
-			signal: traceSignalId(options?.signal), digests: { systemPromptAppend },
+			signal: traceSignalId(options?.signal), digests: { systemPrompt },
 		}, childEnvFor("provider", piSessionId, model, options?.env));
 		const cliDebug = makeCliDebugOptions("provider");
 		const childProcess = new QueryProcess(cliDebug.stderr);
@@ -2467,7 +2432,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 			// when it isn't interactive, so they would run with no prompt. ~/.claude/settings.json
 			// still loads: Bedrock/Vertex users keep env and apiKeyHelper there.
 			settingSources: ["user"] as SettingSource[],
-			// includeGitInstructions:false drops the gitStatus block from the preset.
+			// includeGitInstructions:false drops the gitStatus block from the system prompt.
 			// That block is the trailing suffix of the cached system block, and a
 			// git-state transition (new file, staging, commit) rewrites it — busting
 			// the prompt cache for the whole conversation from there on (see
@@ -2481,10 +2446,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 				claudeMdExcludes: CLAUDE_MD_EXCLUDES,
 				includeGitInstructions: false,
 			},
-			systemPrompt: {
-				type: "preset", preset: "claude_code",
-				append: systemPromptAppend ? systemPromptAppend : undefined,
-			},
+			systemPrompt,
 			extraArgs,
 			...(effort ? { effort } : {}),
 			...(mcpServers ? { mcpServers } : {}),
@@ -2501,7 +2463,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		debug("provider: fresh query",
 			`model=${cliModel} msgs=${context.messages.length} tools=${mcpTools.length}`,
 			`resume=${resumeSessionId?.slice(0, 8) ?? "none"} effort=${effort ?? "default"}`,
-			`ctxFiles=${promptCapture?.contextFiles.length ?? 0} strictMcp=${strictMcpConfigEnabled}`,
+			`systemPrompt=${systemPrompt.length} strictMcp=${strictMcpConfigEnabled}`,
 			`prompt=${promptText.slice(0, 60)}${promptBlocks ? " [+images]" : ""}`);
 
 		// 3. Start SDK query and claim it for this context
@@ -2720,8 +2682,8 @@ async function promptAndWait(
 	const disallowedTools = MODE_DISALLOWED_TOOLS[mode];
 
 	// AskClaude uses Claude Code's native Read tool rather than Pi's MCP bridge.
-	// Same resolver as the provider path: a prompt neither recorded nor derivable
-	// throws here too, rather than silently sending Claude Code no skills.
+	// A prompt neither recorded nor derivable throws, rather than silently sending
+	// Claude Code no skills.
 	//
 	// Resolved only when the answer would be used. The throw is justified by what a
 	// miss would cost, so where it costs nothing — skills switched off, or no reader
@@ -2967,46 +2929,36 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_before_tree", (event, ctx) => {
 		rememberSummarySession(event.signal, ctx.sessionManager.getSessionId());
 	});
-	// `--system-prompt` replaces pi's default rather than adding to it, but Claude
-	// Code's preset carries its own tool and permission guidance that the bridge
-	// still depends on, so both flags are forwarded as an append.
-	//
-	// The options (custom/append/contextFiles/skills/sections) are pi config, stable across a
-	// turn; only the auto-generated tool list in the rendered prompt varies. Stash them
-	// at before_agent_start so the agent_start recording below can reuse them.
+	// AskClaude forwards the calling agent's skills, so each prompt pi renders is
+	// recorded with the skills it carries. The options (custom/skills) are pi config,
+	// stable across a turn; only the auto-generated tool list in the rendered prompt
+	// varies. Stash them at before_agent_start so the agent_start recording below can
+	// reuse them.
 	type RecordOptions = Parameters<typeof recordSystemPrompt>[2];
 	let lastSystemPromptOptions: RecordOptions | undefined;
 	function recordSystemPrompt(source: string, systemPrompt: string | undefined, options: {
 		customPrompt?: string;
-		appendSystemPrompt?: string;
-		contextFiles?: { path: string; content: string }[];
 		skills?: Parameters<typeof promptCaptures.record>[1]["skills"];
-		sections?: Record<string, string>;
 		selectedTools?: string[];
 	} | undefined) {
 		if (!systemPrompt) return;
 		const hasRead = !options?.selectedTools || options.selectedTools.includes("read");
 		promptCaptures.record(systemPrompt, {
 			custom: options?.customPrompt,
-			append: options?.appendSystemPrompt,
-			contextFiles: options?.contextFiles ?? [],
 			skills: hasRead ? options?.skills ?? [] : [],
-			sections: options?.sections,
 		}, source);
 	}
 	pi.on("before_agent_start", (event) => {
 		lastSystemPromptOptions = event.systemPromptOptions;
 		recordSystemPrompt("before_agent_start", event.systemPrompt, event.systemPromptOptions);
 	});
-	// The prompt the provider actually queries with is the fully-widened one: MCP tool
-	// descriptions merge into the system prompt only after their servers connect, which
-	// is after before_agent_start. ctx.getSystemPrompt() returns that widened prompt by
+	// The prompt an agent runs with is the fully-widened one: MCP tool descriptions
+	// merge into the system prompt only after their servers connect, which is after
+	// before_agent_start. ctx.getSystemPrompt() returns that widened prompt by
 	// agent_start (verified: before_agent_start=10,988 chars vs agent_start/query=23,479).
 	// A subagent embeds the widened parent prompt verbatim (pi-subagents reads
 	// ctx.getSystemPrompt() at dispatch), so unless the widened prompt is a capture key
-	// too, the child's turn resolves against nothing, falls to a verbatim side request,
-	// and ships pi's harness — tripping the server's third-party plan-eligibility check
-	// ("out of extra usage"). Recording it here, before the query, restores the match.
+	// too, AskClaude resolves neither the parent's prompt nor the child's inherited skills.
 	//
 	// agent_start also captures a handler-returned forceSystemPrompt, which
 	// buildSystemPrompt renders verbatim.
@@ -3020,7 +2972,7 @@ export default function (pi: ExtensionAPI) {
 	// setActiveToolsByName rebuild has already landed. Re-keying at each boundary
 	// the prompt can change at keeps exact-match alive mid-run. The stashed options can
 	// lag a mid-run tool-loadout change, which skews the hasRead skills filter until the
-	// next before_agent_start — accepted: a stale skills list beats failing the turn.
+	// next before_agent_start — accepted: a stale skills list beats failing the call.
 	//
 	// Pi awaits turn_start before every provider call of a turn, while session_start
 	// fires only when extensions are bound, so turn_start is where every session the
@@ -3032,19 +2984,17 @@ export default function (pi: ExtensionAPI) {
 	// Between runs pi renders the prompt from its base options; the per-run copy that
 	// before_agent_start handlers added sections to is dropped before agent_settled.
 	// A side session opened while idle (pi-btw) embeds that prompt verbatim, so key it
-	// too. Base options never carry custom sections, so the stash's are left out. Their
-	// tools and skills are out of reach: a handler that edits one run's selectedTools or
-	// skills leaves the base ones behind both the stash and the active tools, so the idle
-	// prompt itself says which stashed skills pi listed. With no stash there are no
-	// context files or skills to attach, and a capture without them would silently drop
-	// the user's instructions, so nothing is recorded.
+	// too: the record keeps the side session on the live path (isOutOfBandCall) and lets
+	// AskClaude forward its skills. The base tools and skills are out of reach: a handler
+	// that edits one run's selectedTools or skills leaves the base ones behind both the
+	// stash and the active tools, so the idle prompt itself says which stashed skills pi
+	// listed. With no stash there is no skills list to attach, so nothing is recorded.
 	pi.on("agent_settled", (_event, ctx) => {
 		if (!lastSystemPromptOptions) return;
 		const systemPrompt = ctx.getSystemPrompt();
 		if (!systemPrompt) return;
 		recordSystemPrompt("agent_settled", systemPrompt, {
 			...lastSystemPromptOptions,
-			sections: undefined,
 			selectedTools: undefined,
 			skills: skillsListedIn(systemPrompt, lastSystemPromptOptions.skills ?? []),
 		});

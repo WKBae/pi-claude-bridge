@@ -9,7 +9,7 @@
 //    medium thinking, then stop. No rebuild.
 // 2. From the trace: the live Claude Code session file, pi's last effective input
 //    (plus the final reply, from pi's get_messages), the served tool map, tools and
-//    system-prompt append of the last provider query.
+//    system prompt of the last provider query.
 // 3. Session files under new ids in the same project: CONTROL (native file as is),
 //    WRITER (the writer's records), PREFIX (native records through turn two, then
 //    the bridge's conversion of turn three), BRIDGE (what today's rebuild writes:
@@ -172,11 +172,11 @@ function liveEvidence(sessionMessages) {
 	const decisions = trace.events.filter((e) => e.type === "decision").map((e) => `${e.path}/${e.reason}`);
 	if (ccSessions.size !== 1) throw new Error(`live turns ran on ${ccSessions.size} Claude Code sessions, expected one`);
 	if (decisions.some((d) => d.startsWith("rebuild"))) throw new Error(`live turns rebuilt: ${decisions.join(", ")}`);
-	const appends = new Set(starts.map((s) => s.digests?.systemPromptAppend));
-	if (appends.size !== 1) throw new Error(`the system-prompt append changed between live queries`);
+	const prompts = new Set(starts.map((s) => s.digests?.systemPrompt));
+	if (prompts.size !== 1) throw new Error(`the system prompt changed between live queries`);
 	const last = starts.at(-1);
-	const appendArtifact = last.artifacts?.systemPromptAppend?.artifact;
-	if (last.digests.systemPromptAppend && !appendArtifact) throw new Error("the trace did not keep the system-prompt append (bridge without the recorder change?)");
+	const promptArtifact = last.artifacts?.systemPrompt?.artifact;
+	if (last.digests.systemPrompt && !promptArtifact) throw new Error("the trace did not keep the system prompt (bridge without the recorder change?)");
 	const input = trace.events.filter((e) => e.type === "input").at(-1);
 	const effective = trace.artifact(input.effective === "source" ? input.source.artifact : input.effective.artifact);
 	// The final reply is in no provider input; pi's own history has it. The input must be
@@ -194,7 +194,7 @@ function liveEvidence(sessionMessages) {
 		effort: last.effort,
 		servedToolNames: last.servedToolNames,
 		tools: effective.tools.filter((t) => served.has(t.name)),
-		append: appendArtifact ? trace.artifact(appendArtifact) : undefined,
+		systemPrompt: promptArtifact ? trace.artifact(promptArtifact) : "",
 		history,
 		tail: piHistory.length - inputHistory.length,
 	};
@@ -275,7 +275,7 @@ async function resumeArm(name, sessionId, live, proxyUrl) {
 			permissionMode: "bypassPermissions",
 			includePartialMessages: true,
 			settings: { ...claudeCodeSettings({}), claudeMdExcludes: CLAUDE_MD_EXCLUDES, includeGitInstructions: false },
-			systemPrompt: { type: "preset", preset: "claude_code", append: live.append ? live.append : undefined },
+			systemPrompt: live.systemPrompt,
 			extraArgs: { model: live.model, "strict-mcp-config": null, ...(live.effort ? { "thinking-display": "summarized" } : {}) },
 			...(live.effort ? { effort: live.effort } : {}),
 			mcpServers: { [MCP_SERVER_NAME]: createToolServer(MCP_SERVER_NAME, tools) },
@@ -353,7 +353,7 @@ async function main() {
 		report.live = {
 			ccSession: live.ccSession, decisions: live.decisions, model: live.model, effort: live.effort,
 			requests: liveRows.map((r) => ({ n: r.n, messages: r.messages, cacheRead: r.usage?.cacheRead, cacheWrite: r.usage?.cacheWrite, drops: drops(r).length })),
-			historyMessages: live.history.length, fromGetMessages: live.tail, appendChars: live.append?.length ?? 0,
+			historyMessages: live.history.length, fromGetMessages: live.tail, systemPromptChars: live.systemPrompt.length,
 		};
 		const arms = buildArms(live);
 		report.build = arms;

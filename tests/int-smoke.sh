@@ -74,8 +74,8 @@ run "provider: --provider + --model resolve to the bridge" \
 run "provider: model list includes provider" \
   bash -c "pi --no-session -ne -e '$DIR' --list-models 2>&1 | grep claude-bridge"
 
-# The bridge sends Claude Code's own preset system prompt, so the user's prompt
-# customisation has to be forwarded explicitly or it silently does nothing.
+# The bridge sends pi's system prompt in place of Claude Code's, so the user's
+# prompt customisation reaches Claude with it.
 run "system prompt: --append-system-prompt reaches Claude" \
   bash -c "pi --no-session -ne -e '$DIR' --model 'claude-bridge/claude-haiku-4-5' \
     --append-system-prompt 'You must end every response with the exact word BANANA.' \

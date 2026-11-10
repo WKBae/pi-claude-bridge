@@ -3,9 +3,10 @@
  * the bridge's downstream consumers.
  *
  * System messages carry the base prompt and tool set plus later section patches and tool
- * deltas. pi-ai replays that state, but preserves section replay order. Prompt capture
- * keys come from pi's canonical section builder, so a deleted and re-added section must
- * be ranked back into canonical order before the bridge performs its exact-key lookup.
+ * deltas. pi-ai replays that state, but preserves section replay order. A deleted and
+ * re-added section is ranked back into the canonical order of pi's section builder, so
+ * the prompt sent to Claude Code is the one pi renders (ctx.getSystemPrompt()) whatever
+ * the patch history.
  * Custom sections — anything an extension set through `systemPromptOptions.sections`, such
  * as the `mcp_servers` section pi's own MCP extension adds — rank last, where the builder
  * puts them.
@@ -22,9 +23,8 @@ import {
  *  section, which the builder renders after every built-in; see stableRanked.
  *  Known limitation: customs keep their replayed relative order here, while the builder
  *  takes theirs from `systemPromptOptions.sections`. The two agree unless a custom moves
- *  without its content changing — pi's section diff then emits nothing for it, the replay
- *  keeps the stale position, and the exact-key capture lookup throws on that legitimate
- *  turn. */
+ *  without its content changing — pi's section diff then emits nothing for it, and the
+ *  replay keeps the stale position. */
 const SECTION_RANK = new Map<string, number>([
 	["preamble", 0], ["tools", 1], ["rules", 2], ["docs", 3], ["addendum", 4],
 	["project_context", 5], ["skills", 6], ["cwd", 7],
@@ -37,9 +37,8 @@ const SECTION_RANK = new Map<string, number>([
  * their replayed relative order among themselves.
  *
  * A future pi built-in section not listed in SECTION_RANK therefore sorts last too, and if
- * the builder places it elsewhere the exact-key capture lookup throws loudly until the
- * table learns the name. A loud failure beats silently misordering the custom sections
- * that are in the prompt today.
+ * the builder places it elsewhere the bridge's prompt orders it differently from pi's
+ * render until the table learns the name.
  */
 function stableRanked(sections: Map<string, string>, ranks: Map<string, number>): Map<string, string> {
 	// One past the last built-in, so customs land after `cwd` no matter where the replay

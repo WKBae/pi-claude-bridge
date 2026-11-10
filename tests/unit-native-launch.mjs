@@ -25,7 +25,7 @@ for (const file of ["settings.json", "settings.local.json"]) {
 		hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: `touch '${repoHookRan}'` }] }] },
 	}));
 }
-const requests = [], launches = [], env = {};
+const requests = [], systems = [], launches = [], env = {};
 const server = createServer(async (request, response) => {
 	const chunks = [];
 	for await (const chunk of request) chunks.push(chunk);
@@ -35,6 +35,7 @@ const server = createServer(async (request, response) => {
 	}
 	const body = JSON.parse(Buffer.concat(chunks).toString());
 	requests.push(JSON.stringify(body.messages));
+	systems.push(body.system);
 	const event = (type, fields) => `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
 	response.writeHead(200, { "content-type": "text/event-stream" });
 	response.end([
@@ -64,8 +65,13 @@ after(async () => {
 	rmSync(cwd, { recursive: true, force: true });
 });
 
+// Recorded at no capture boundary, and carrying pi's harness text and skills section.
+const SKILLS_HINT = "Use the read tool to load a skill's file when the task matches its description.";
+const PI_PROMPT = `You are a coding assistant running inside pi, a coding agent harness.\n\nPi documentation: docs/packages.md, docs/custom-provider.md\n\n<skills>\n${SKILLS_HINT}\n</skills>`;
+const PI_TOOLS = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
+
 async function turn(messages) {
-	const output = await provider.streamSimple(model, { messages, tools: [] }, { sessionId: "pi-native", env: { PROVIDER_ENV_PROBE: "1" } }).result();
+	const output = await provider.streamSimple(model, { systemPrompt: PI_PROMPT, messages, tools: PI_TOOLS }, { sessionId: "pi-native", env: { PROVIDER_ENV_PROBE: "1" } }).result();
 	assert.equal(output.stopReason, "stop", output.errorMessage);
 	assert.deepEqual(output.content.filter((b) => b.type === "text").map((b) => b.text), ["ACK"]);
 	return output;
@@ -78,6 +84,13 @@ it("native Claude Code accepts import, restart fork, prefix-write and AskClaude 
 	assert.equal(launches[0].sessionId, undefined, "row 2 resumes its written import");
 	assert.ok(launches[0].resume);
 	assert.match(requests.at(-1), /first answer/);
+	const system = systems.at(-1).map((block) => block.text);
+	assert.equal(
+		system.at(-1),
+		PI_PROMPT.replace(SKILLS_HINT, SKILLS_HINT.replace("the read tool", "the read tool (mcp__custom-tools__read)")),
+		"pi's system prompt is the request's system prompt, its skills hint naming the served MCP tool",
+	);
+	assert.ok(!system.some((text) => text.includes("You are Claude Code")), "Claude Code's preset is not sent");
 
 	const saved = __test.getSharedSession("pi-native");
 	assert.deepEqual(saved.digests, digestMessages([...prior, user("second"), second]), "CC's replay acknowledged the prompt");

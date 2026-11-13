@@ -28,15 +28,16 @@ export function sanitizeToolId(id: string, cache: Map<string, string>): string {
  *  they need opposite answers:
  *
  *  - **With a map — the provider path.** The query runs `tools: []`, so every
- *    tool Claude can call is a pi tool served over MCP, and its name is
- *    `mcp__custom-tools__<pi name>` by construction (resolveMcpTools). The map
- *    is consulted first only because it carries the served tool's exact casing.
+ *    tool Claude can call is a pi tool served over MCP under its pi name
+ *    (resolveMcpTools). The map carries the served tool's exact casing.
  *    A name it lacks is a tool pi ran that we do not serve now — AskClaude,
  *    excluded on purpose, or an extension since disabled — and naming that after
  *    a Claude Code builtin would tell the model a builtin it cannot call is
  *    available and was already used. That is the prompt condition behind the
  *    phantom-call deadlock fixed in 122914dd, and the read direction refuses the
- *    same names for the same reason (piToolNameFor in index.ts).
+ *    same names for the same reason (piToolNameFor in index.ts). Such a name
+ *    keeps the `mcp__custom-tools__` form, which no builtin uses and Claude Code
+ *    dispatches only for a served tool.
  *  - **Without a map — the AskClaude path.** CC runs its own tools there, so
  *    builtin names are real, matching mapToolName in the other direction.
  */

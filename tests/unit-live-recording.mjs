@@ -9,7 +9,7 @@ const { __test } = await import("../src/index.js");
 const model = { api: "claude-bridge", provider: "claude-bridge", id: "claude-haiku-4-5", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 const user = (content) => ({ role: "user", content, timestamp: 1 });
 const result = (id) => ({ role: "toolResult", toolCallId: id, content: [{ type: "text", text: id }], timestamp: 1 });
-const consume = (c, messages) => __test.consumeQuery((async function* () { yield* messages; })(), new Map([["mcp__custom-tools__read", "read"]]), model, () => false, c);
+const consume = (c, messages) => __test.consumeQuery((async function* () { yield* messages; })(), new Map([["read", "read"], ["mcp__custom-tools__read", "read"]]), model, () => false, c);
 const fixture = JSON.parse("[" + readFileSync(new URL("./fixtures/sdk-streams/parallel-tools.jsonl", import.meta.url), "utf8").trim().split("\n").join(",") + "]");
 
 it("pins three independently streamed result records and the last completed assistant boundary", async () => {

@@ -188,6 +188,52 @@ test("a tool_use naming an unserved tool is answered by CC, never dispatched to 
 	}
 });
 
+// --- Tool names: pi tools served under their pi names ---
+
+test("CLAUDE_AGENT_SDK_MCP_NO_PREFIX serves MCP tools under their own names, and a toolAliases key still dispatches under its own id", { timeout: 120_000 }, async () => {
+	// src/index.ts forwards a tool_use to pi when its name is a served pi name or
+	// the exact MCP name aliased to one. That is only safe while CC dispatches the
+	// same block to our server: the handler is keyed by the _meta id, so a
+	// forwarded call CC did not dispatch strands pi's result, and a dispatched
+	// call the bridge drops strands the handler.
+	const requests = [];
+	const api = await stubApi(requests, { toolCallsFirst: ["bash", "mcp__custom-tools__bash", "Bash", "mcp__custom-tools__Bash", "Read"] });
+	const calls = [];
+	try {
+		const { toolUses, toolResults } = await collect(query({
+			prompt: "Run bash.",
+			options: providerOptions({
+				maxTurns: 3,
+				// `Read` shares a Claude Code builtin's name, which `tools: []` leaves free.
+				mcpServers: toolServer([noArgTool("bash"), noArgTool("Read")], calls),
+				toolAliases: { "mcp__custom-tools__bash": "bash", "mcp__custom-tools__Read": "Read" },
+				env: { ...process.env, ANTHROPIC_BASE_URL: api.url, ENABLE_CLAUDEAI_MCP_SERVERS: "0", DISABLE_AUTO_COMPACT: "1", CLAUDE_CODE_ELEGANT_MEADOW: "0", CLAUDE_AGENT_SDK_MCP_NO_PREFIX: "1" },
+			}),
+		}));
+		assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name), ["bash", "Read"], "the model must see the tools under their pi names only");
+		assert.deepEqual(toolUses.map((use) => use.id), ["toolu_stub_0", "toolu_stub_1", "toolu_stub_2", "toolu_stub_3", "toolu_stub_4"], JSON.stringify(toolUses));
+
+		assert.deepEqual(calls.map((c) => [c.name, c.meta?.[TOOL_USE_ID_META]]), [["bash", "toolu_stub_0"], ["bash", "toolu_stub_1"], ["Read", "toolu_stub_4"]],
+			`only exact names may reach the server, each under its own id: ${JSON.stringify(calls)}`);
+		for (const id of ["toolu_stub_0", "toolu_stub_1", "toolu_stub_4"]) {
+			const served = toolResults.find((block) => block.tool_use_id === id);
+			assert.ok(served && !served.is_error, `served call got an error result: ${JSON.stringify(served)}`);
+		}
+		for (const id of ["toolu_stub_2", "toolu_stub_3"]) {
+			const unserved = toolResults.find((block) => block.tool_use_id === id);
+			assert.ok(unserved?.is_error && JSON.stringify(unserved.content).includes("No such tool available"),
+				`CC did not self-answer a miscased name: ${JSON.stringify(unserved)}`);
+		}
+
+		// The resent history keeps the names the model emitted, so the alias costs
+		// no cache rewrite of earlier turns.
+		const followUp = JSON.stringify(requests[1]?.messages ?? []);
+		assert.match(followUp, /"name":"mcp__custom-tools__bash"/, "CC rewrote the aliased name in the resent history");
+	} finally {
+		api.close();
+	}
+});
+
 // --- Result shapes ---
 
 test("is_error can be true on a result whose subtype is still success", { timeout: 120_000 }, async () => {

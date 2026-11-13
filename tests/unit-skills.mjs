@@ -14,23 +14,17 @@ function skill(name, { disabled = false } = {}) {
 }
 
 describe("skills block rendering", () => {
-	it("formats skills and names the MCP read tool for provider queries", () => {
-		const result = renderSkillsBlock([skill("browser")], "mcp");
-		assert.ok(result?.startsWith("The following skills"));
-		assert.match(result, /Use the read tool \(mcp__custom-tools__read\)/);
-		assert.match(result, /<location>\/skills\/browser\/SKILL\.md<\/location>/);
-	});
-
-	it("keeps the native read-tool instruction for AskClaude", () => {
+	it("formats skills with pi's read-tool instruction", () => {
 		const result = renderSkillsBlock([skill("browser")], "native");
+		assert.ok(result?.startsWith("The following skills"));
 		assert.match(result, /Use the read tool to load/);
-		assert.doesNotMatch(result, /mcp__custom-tools__read/);
+		assert.match(result, /<location>\/skills\/browser\/SKILL\.md<\/location>/);
 	});
 
 	it("emits nothing without a usable reader or visible skills", () => {
 		assert.equal(renderSkillsBlock([skill("browser")], "none"), undefined);
-		assert.equal(renderSkillsBlock([], "mcp"), undefined);
-		assert.equal(renderSkillsBlock([skill("hidden", { disabled: true })], "mcp"), undefined);
+		assert.equal(renderSkillsBlock([], "native"), undefined);
+		assert.equal(renderSkillsBlock([skill("hidden", { disabled: true })], "native"), undefined);
 	});
 
 	it("uses Pi's XML escaping", () => {

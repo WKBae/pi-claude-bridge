@@ -39,7 +39,7 @@ async function replay(name, { toolNames = ["read"] } = {}) {
 	c.currentPiStream = { push: (e) => events.push(e), end: () => events.push({ type: "end" }) };
 	c.resetTurnState(model);
 	// The map the provider path builds from the served tool list: SDK name → pi name.
-	const customToolNameToPi = new Map(toolNames.map((n) => [`mcp__custom-tools__${n}`, n]));
+	const { customToolNameToPi } = __test.resolveMcpTools({ tools: toolNames.map((name) => ({ name, description: "", parameters: {} })) });
 
 	const messages = fixture(name);
 	async function* stream() { for (const m of messages) yield m; }
@@ -122,7 +122,7 @@ describe("replaying a recorded single-tool turn", () => {
 
 		const calls = blocks(ctx, "toolCall");
 		assert.equal(calls.length, 1);
-		assert.equal(calls[0].name, "read", "SDK's mcp__custom-tools__read must arrive as pi's read");
+		assert.equal(calls[0].name, "read", "SDK's read must arrive as pi's read");
 		assert.ok(calls[0].id.startsWith("toolu_"));
 		assert.equal(ctx.turnSawToolCall, true);
 		assert.deepEqual(ctx.turnToolCallIds, [calls[0].id]);

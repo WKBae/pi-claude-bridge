@@ -1,13 +1,17 @@
 /**
- * Claude sometimes calls a Claude Code builtin by its bare name (`bash`, `Bash`,
- * `Edit`) instead of the `mcp__custom-tools__*` name we serve. The provider runs
- * CC with `tools: []`, so CC rejects those itself ("No such tool available") and
- * retries in the same query with a *fresh* tool_use id — it never dispatches the
- * bogus call to our MCP server.
+ * Claude sometimes calls a tool by a name we do not serve (`Bash`, `Edit`, an MCP
+ * server we don't run). The provider runs CC with `tools: []`, so CC rejects those
+ * itself ("No such tool available") and retries in the same query with a *fresh*
+ * tool_use id — it never dispatches the bogus call to our MCP server.
  *
- * Forwarding one to pi therefore ran a tool CC never asked for and deadlocked the
- * turn: pi's result came back keyed to the dead id, so the handler waiting on the
- * retry's id was never released and CC stalled until it aborted.
+ * Forwarding one to pi would run a tool CC never asked for and deadlock the turn:
+ * pi's result would come back keyed to the dead id, so the handler waiting on the
+ * retry's id is never released and CC stalls until it aborts.
+ *
+ * CC serves our tools under their pi names (`bash`), and the MCP name
+ * (`mcp__custom-tools__bash`) is a toolAliases key it dispatches under the call's
+ * own id, so a call under either must reach pi. CC resolves both by exact name
+ * (tests/int-cc-contracts.mjs), so `Bash` and `mcp__custom-tools__Bash` stay unserved.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -16,7 +20,7 @@ import { QueryContext } from "../src/query-state.js";
 const { __test } = await import("../src/index.js");
 
 const fakeModel = { api: "anthropic-messages", provider: "anthropic", id: "test-model" };
-const toolMap = new Map([["mcp__custom-tools__bash", "bash"]]);
+const { customToolNameToPi: toolMap, toolAliases } = __test.resolveMcpTools({ tools: [{ name: "bash", description: "", parameters: {} }] });
 
 function fakeStream() {
 	const events = [];
@@ -48,8 +52,8 @@ describe("tool_use for a tool we do not serve", () => {
 	it("is skipped, and only the retry under the served name reaches pi", async () => {
 		const c = makeCtx();
 		await consume(c, [
-			...toolUseTurn("bash", "toolu_phantom"),
-			...toolUseTurn("mcp__custom-tools__bash", "toolu_retry"),
+			...toolUseTurn("Bash", "toolu_phantom"),
+			...toolUseTurn("bash", "toolu_retry"),
 		]);
 
 		const toolCalls = c.turnOutput.content.filter((b) => b.type === "toolCall");
@@ -75,12 +79,49 @@ describe("tool_use for a tool we do not serve", () => {
 		await consume(c, [{
 			type: "assistant",
 			message: { content: [
-				{ type: "tool_use", name: "bash", id: "toolu_phantom", input: { command: "ls" } },
-				{ type: "tool_use", name: "mcp__custom-tools__bash", id: "toolu_retry", input: { command: "ls" } },
+				{ type: "tool_use", name: "Bash", id: "toolu_phantom", input: { command: "ls" } },
+				{ type: "tool_use", name: "bash", id: "toolu_retry", input: { command: "ls" } },
 			] },
 		}]);
 
 		const toolCalls = c.turnOutput.content.filter((b) => b.type === "toolCall");
 		assert.deepStrictEqual(toolCalls.map((b) => [b.name, b.id]), [["bash", "toolu_retry"]]);
+	});
+});
+
+describe("tool_use under a served tool's MCP name", () => {
+	it("is a toolAliases key for the pi name", () => {
+		assert.deepStrictEqual(toolAliases, { "mcp__custom-tools__bash": "bash" });
+	});
+
+	it("reaches pi under its own id, as CC dispatches it through toolAliases", async () => {
+		const c = makeCtx();
+		await consume(c, toolUseTurn("mcp__custom-tools__bash", "toolu_alias"));
+
+		const toolCalls = c.turnOutput.content.filter((b) => b.type === "toolCall");
+		assert.deepStrictEqual(toolCalls.map((b) => [b.name, b.id]), [["bash", "toolu_alias"]]);
+		assert.deepStrictEqual(c.turnToolCallIds, ["toolu_alias"]);
+	});
+
+	it("is skipped when its case differs, as CC does not dispatch it", async () => {
+		const c = makeCtx();
+		await consume(c, toolUseTurn("mcp__custom-tools__Bash", "toolu_phantom"));
+
+		assert.strictEqual(c.turnSawToolCall, false);
+		assert.deepStrictEqual(c.turnOutput.content, []);
+	});
+});
+
+describe("a Claude Code that lists our tools under their MCP names", () => {
+	it("fails the query at init, before any tool call", async () => {
+		const c = makeCtx();
+		async function* gen() {
+			yield { type: "system", subtype: "init", session_id: "s", claude_code_version: "0.0.0", tools: ["mcp__custom-tools__bash"] };
+			yield* toolUseTurn("bash", "toolu_never");
+		}
+		const { failure } = await __test.consumeQuery(gen(), toolMap, fakeModel, () => false, c);
+
+		assert.match(failure?.message ?? "", /CLAUDE_AGENT_SDK_MCP_NO_PREFIX/);
+		assert.deepStrictEqual(c.turnOutput.content, []);
 	});
 });

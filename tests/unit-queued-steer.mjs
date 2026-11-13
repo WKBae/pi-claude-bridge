@@ -164,7 +164,7 @@ for (const [name, laterTurn, absorbedSteers] of [
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			res.end([
 				event("message_start", { message: { id: `msg_${n}`, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 1 } } }),
-				event("content_block_start", { index: 0, content_block: tool ? { type: "tool_use", id: `toolu_${n}`, name: "mcp__custom-tools__probe", input: {} } : { type: "text", text: "" } }),
+				event("content_block_start", { index: 0, content_block: tool ? { type: "tool_use", id: `toolu_${n}`, name: "probe", input: {} } : { type: "text", text: "" } }),
 				event("content_block_delta", { index: 0, delta: tool ? { type: "input_json_delta", partial_json: "{}" } : { type: "text_delta", text: "DONE" } }),
 				event("content_block_stop", { index: 0 }),
 				event("message_delta", { delta: { stop_reason: tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }),
@@ -192,7 +192,7 @@ for (const [name, laterTurn, absorbedSteers] of [
 		const env = {
 			PATH: process.env.PATH ?? "", HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: join(root, "config"),
 			ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`, ANTHROPIC_API_KEY: "offline-test",
-			ENABLE_CLAUDEAI_MCP_SERVERS: "0", DISABLE_AUTO_COMPACT: "1", DISABLE_TELEMETRY: "1",
+			ENABLE_CLAUDEAI_MCP_SERVERS: "0", DISABLE_AUTO_COMPACT: "1", DISABLE_TELEMETRY: "1", CLAUDE_AGENT_SDK_MCP_NO_PREFIX: "1",
 			DISABLE_ERROR_REPORTING: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 		};
 		sdk = query({ prompt: c.promptStream.stream, options: {

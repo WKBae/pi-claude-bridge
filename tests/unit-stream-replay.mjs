@@ -40,7 +40,7 @@ async function replay(name, { toolNames = ["read"] } = {}) {
 	c.resetTurnState(model);
 	assert.equal(c.turnOutput.usage.cost.total, 0, "new turn has no accumulated cost");
 	// The map the provider path builds from the served tool list: SDK name → pi name.
-	const customToolNameToPi = new Map(toolNames.map((n) => [`mcp__custom-tools__${n}`, n]));
+	const { customToolNameToPi } = __test.resolveMcpTools({ tools: toolNames.map((name) => ({ name, description: "", parameters: {} })) });
 
 	const messages = fixture(name);
 	async function* stream() { for (const m of messages) yield m; }
@@ -95,13 +95,13 @@ describe("replaying a recorded text-only turn", () => {
 		assert.equal(done.message, ctx.turnOutput);
 		// Exact counters from the single-cycle text fixture, excluding its 39
 		// thinking tokens (already included in the 47 output tokens).
-		assert.equal(done.message.usage.totalTokens, 10 + 47 + 10088);
-		assert.equal(done.message.usage.cacheWrite1h, 10088, "fixture writes only one-hour cache tokens");
+		assert.equal(done.message.usage.totalTokens, 10 + 47 + 9320);
+		assert.equal(done.message.usage.cacheWrite1h, 9320, "fixture writes only one-hour cache tokens");
 		const expected = {
 			input: 10 * model.cost.input / 1_000_000,
 			output: 47 * model.cost.output / 1_000_000,
 			cacheRead: 0,
-			cacheWrite: 10088 * model.cost.input * 2 / 1_000_000,
+			cacheWrite: 9320 * model.cost.input * 2 / 1_000_000,
 		};
 		assert.ok(expected.input > 0 && expected.output > 0 && expected.cacheWrite > 0);
 		for (const [key, value] of Object.entries(expected)) {
@@ -147,7 +147,7 @@ describe("replaying a recorded single-tool turn", () => {
 
 		const calls = blocks(ctx, "toolCall");
 		assert.equal(calls.length, 1);
-		assert.equal(calls[0].name, "read", "SDK's mcp__custom-tools__read must arrive as pi's read");
+		assert.equal(calls[0].name, "read", "SDK's read must arrive as pi's read");
 		assert.ok(calls[0].id.startsWith("toolu_"));
 		assert.equal(ctx.turnSawToolCall, true);
 		assert.deepEqual(ctx.turnToolCallIds, [calls[0].id]);

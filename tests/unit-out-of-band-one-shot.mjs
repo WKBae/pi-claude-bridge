@@ -368,7 +368,7 @@ function streamingQuery(calls, events, { result } = {}) {
 	};
 }
 
-const SDK_TOOL = "mcp__custom-tools__inspect";
+const SDK_TOOL = "inspect";
 const toolUseEvents = (ids) => [
 	{ type: "message_start", message: { id: "msg_1", usage: { input_tokens: 900, output_tokens: 1 } } },
 	...ids.flatMap((id, index) => [
@@ -405,7 +405,8 @@ describe("an out-of-band tool step", () => {
 		assert.ok(options.maxTurns > 1, "CC may answer an unserved tool name and retry within the step");
 		assert.deepEqual(options.tools, [], "no builtin tools, only the caller's over MCP");
 		assert.ok(options.mcpServers?.["custom-tools"], "the caller's tools are served");
-		assert.deepEqual(options.toolAliases, { inspect: "mcp__custom-tools__inspect" }, "a bare tool name dispatches to the served tool");
+		assert.deepEqual(options.toolAliases, { "mcp__custom-tools__inspect": "inspect" }, "the MCP name still dispatches to the served tool");
+		assert.equal(options.env.CLAUDE_AGENT_SDK_MCP_NO_PREFIX, "1", "pi tools are served under their pi names");
 		assert.equal(options.resume, undefined, "a first round has no history to resume");
 		assert.equal(options.effort, "low");
 		const first = await firstPrompt;

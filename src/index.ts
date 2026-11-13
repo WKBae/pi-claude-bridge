@@ -13,7 +13,7 @@ import { QueryProcess } from "./query-process.js";
 import { readTranscript, resolveRecordingCut, savePrefixSession } from "./session-transcript.js";
 import { debugLogPath, diagLogPath } from "./log-paths.js";
 import { applyLongContext, buildModels, claudeCodeModelId, type LongContextSettings, resolveModel as _resolveModel } from "./models.js";
-import { MCP_SERVER_NAME, MCP_TOOL_PREFIX, renderSkillsBlock, rewriteSkillsSection, skillsListedIn } from "./skills.js";
+import { MCP_SERVER_NAME, MCP_TOOL_PREFIX, renderSkillsBlock, skillsListedIn } from "./skills.js";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.js";
 import { extractAllToolResults as _extractAllToolResults, type McpResult } from "./extract-tool-results.js";
 import { digestMessage, digestMessages } from "./message-digests.js";
@@ -850,7 +850,7 @@ async function runOutOfBandStep(
 			prompt: promptStream.stream,
 			options: {
 				cwd,
-				env: ccChildEnv(options?.env),
+				env: { ...ccChildEnv(options?.env), ...MCP_NO_PREFIX_ENV },
 				settings: { autoMemoryEnabled: false },
 				tools: [],
 				strictMcpConfig: true,
@@ -1174,21 +1174,18 @@ function mapToolName(name: string): string {
 }
 
 // Provider path: the query runs with `tools: []`, so the only tools CC can
-// legitimately call are the pi tools we serve over MCP, under their MCP name or
-// under the bare pi name registered as a toolAliases key. Any other name is the
-// model hallucinating a builtin (`Bash`, `Edit`, an MCP server we don't serve).
-// CC answers those itself with "No such tool available" and retries inside the
-// same query, never dispatching them to our MCP server — so a tool call under
-// such a name must not reach pi. Forwarding one ran a tool CC never dispatched
-// (real side effects) and, because the retry carries a fresh tool_use id, left
-// the handler for the retry with no result to release it: pi's result arrived
-// keyed to the dead id, and both sides deadlocked. CC matches alias keys by
-// exact name, so only MCP names get the case-folded lookup.
+// legitimately call are the pi tools we serve over MCP, under their pi name or
+// under the `mcp__custom-tools__` name that is a toolAliases key. Any other name
+// is the model hallucinating a builtin (`Bash`, `Edit`, an MCP server we don't
+// serve). CC answers those itself with "No such tool available" and retries
+// inside the same query, never dispatching them to our MCP server — so a tool
+// call under such a name must not reach pi. Forwarding one ran a tool CC never
+// dispatched (real side effects) and, because the retry carries a fresh
+// tool_use id, left the handler for the retry with no result to release it:
+// pi's result arrived keyed to the dead id, and both sides deadlocked. CC
+// resolves both names case-sensitively, so the lookup is exact.
 function piToolNameFor(name: string, customToolNameToPi: Map<string, string>): string | undefined {
-	const exact = customToolNameToPi.get(name);
-	if (exact) return exact;
-	const folded = name.toLowerCase();
-	return folded.startsWith(MCP_TOOL_PREFIX) ? customToolNameToPi.get(folded) : undefined;
+	return customToolNameToPi.get(name);
 }
 
 // Renames for Claude Code SDK param names that differ from pi's native names.
@@ -1317,9 +1314,14 @@ function contextForToolResults(results: McpResult[], piSessionId: string | null)
 	return undefined;
 }
 
-/** `toolAliases` maps each served tool's bare pi name to its MCP name. The model
- *  sometimes calls `bash` instead of `mcp__custom-tools__bash`; the alias lets CC
- *  dispatch that call to our server. */
+/** Serves SDK MCP tools to the model under their own names instead of
+ *  `mcp__<server>__<name>`, so the model calls pi's tools by the names pi's
+ *  prompt, skills and context files use. */
+const MCP_NO_PREFIX_ENV = { CLAUDE_AGENT_SDK_MCP_NO_PREFIX: "1" } as const;
+
+/** Claude Code serves our MCP tools under their pi names (MCP_NO_PREFIX_ENV), the
+ *  names pi's prompt and skills use. `toolAliases` keeps the `mcp__custom-tools__`
+ *  name callable, since a session's earlier turns may show tool calls under it. */
 function resolveMcpTools(context: Context, excludeToolName?: string): {
 	mcpTools: Tool[];
 	customToolNameToSdk: Map<string, string>;
@@ -1335,14 +1337,13 @@ function resolveMcpTools(context: Context, excludeToolName?: string): {
 
 	for (const tool of context.tools) {
 		if (tool.name === excludeToolName) continue;
-		const sdkName = `${MCP_TOOL_PREFIX}${tool.name}`;
+		const prefixedName = `${MCP_TOOL_PREFIX}${tool.name}`;
 		mcpTools.push(tool);
-		customToolNameToSdk.set(tool.name, sdkName);
-		customToolNameToSdk.set(tool.name.toLowerCase(), sdkName);
-		customToolNameToPi.set(sdkName, tool.name);
-		customToolNameToPi.set(sdkName.toLowerCase(), tool.name);
+		customToolNameToSdk.set(tool.name, tool.name);
+		customToolNameToSdk.set(tool.name.toLowerCase(), tool.name);
 		customToolNameToPi.set(tool.name, tool.name);
-		toolAliases[tool.name] = sdkName;
+		customToolNameToPi.set(prefixedName, tool.name);
+		toolAliases[prefixedName] = tool.name;
 	}
 
 	return { mcpTools, customToolNameToSdk, customToolNameToPi, toolAliases };
@@ -1961,6 +1962,17 @@ async function consumeQuery(
 		if (message.type === "system" && message.subtype === "init") {
 			capturedSessionId = message.session_id;
 			traceEvent("query-init", { queryId: traceQueryId, ccSession: capturedSessionId, claudeCodeVersion: message.claude_code_version });
+			// A Claude Code that ignores MCP_NO_PREFIX_ENV lists our tools under their
+			// MCP names and the toolAliases pointing those names at the pi names
+			// resolve to no tool, so every call would fail.
+			if (message.tools?.some((name) => name.startsWith(MCP_TOOL_PREFIX))) {
+				failure = new Error(`Claude Code ${message.claude_code_version} does not support ${Object.keys(MCP_NO_PREFIX_ENV)[0]}; pi tools need a newer Claude Code`);
+				if (queryCtx.turnOutput && queryCtx.currentPiStream) {
+					queryCtx.turnOutput.stopReason = "error";
+					queryCtx.turnOutput.errorMessage = failure.message;
+				}
+				break;
+			}
 		}
 		if (!queryCtx.currentPiStream || !queryCtx.turnOutput) continue;
 
@@ -2318,10 +2330,9 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 	try { traceAssertReady(); } catch (err) { return failBeforeQuery(err); }
 	// Pi's assembled prompt is the whole system prompt. Claude Code's native tools are
 	// off on this path and pi's tools are served over MCP, so pi's prompt describes the
-	// tools the model actually has. The prompt already reflects `--system-prompt`,
-	// `--no-context-files` and `--no-skills`. The skills catalogue names pi's skill
-	// reader, which Claude Code exposes under its MCP name.
-	const systemPrompt = rewriteSkillsSection(context.systemPrompt ?? "", mcpTools.map((tool) => tool.name));
+	// tools the model actually has, under the names Claude Code serves them by. The
+	// prompt already reflects `--system-prompt`, `--no-context-files` and `--no-skills`.
+	const systemPrompt = context.systemPrompt ?? "";
 
 	queryCtx.piSessionId = options?.sessionId ?? null;
 	queryCtx.resetTurnState(model);
@@ -2436,7 +2447,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		const childProcess = new QueryProcess(cliDebug.stderr);
 		const queryOptions: NonNullable<Parameters<typeof query>[0]["options"]> = {
 			cwd,
-			env: childEnv,
+			env: { ...childEnv, ...MCP_NO_PREFIX_ENV },
 			tools: [],
 			permissionMode: "bypassPermissions",
 			includePartialMessages: true,

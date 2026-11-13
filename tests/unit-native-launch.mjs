@@ -81,16 +81,13 @@ it("native Claude Code accepts import, restart fork, prefix-write and AskClaude 
 	const prior = [user("first question"), say("first answer")];
 	const second = await turn([...prior, user("second")]);
 	assert.equal(launches[0].env.PROVIDER_ENV_PROBE, "1", "pi's provider env reaches Claude Code");
-	assert.deepEqual(launches[0].toolAliases, { read: "mcp__custom-tools__read" }, "a bare pi tool name dispatches to the served tool");
+	assert.deepEqual(launches[0].toolAliases, { "mcp__custom-tools__read": "read" }, "the MCP name still dispatches to the served tool");
+	assert.equal(launches[0].env.CLAUDE_AGENT_SDK_MCP_NO_PREFIX, "1", "pi tools are served under their pi names");
 	assert.equal(launches[0].sessionId, undefined, "row 2 resumes its written import");
 	assert.ok(launches[0].resume);
 	assert.match(requests.at(-1), /first answer/);
 	const system = systems.at(-1).map((block) => block.text);
-	assert.equal(
-		system.at(-1),
-		PI_PROMPT.replace(SKILLS_HINT, SKILLS_HINT.replace("the read tool", "the read tool (mcp__custom-tools__read)")),
-		"pi's system prompt is the request's system prompt, its skills hint naming the served MCP tool",
-	);
+	assert.equal(system.at(-1), PI_PROMPT, "pi's system prompt is the request's system prompt");
 	assert.ok(!system.some((text) => text.includes("You are Claude Code")), "Claude Code's preset is not sent");
 
 	const saved = __test.getSharedSession("pi-native");
@@ -111,6 +108,7 @@ it("native Claude Code accepts import, restart fork, prefix-write and AskClaude 
 	assert.equal(answer.responseText, "ACK");
 	assert.equal(launches[3].sessionId, undefined, "AskClaude's import resumes its written id");
 	assert.ok(launches[3].resume);
+	assert.equal(launches[3].env.CLAUDE_AGENT_SDK_MCP_NO_PREFIX, undefined, "AskClaude's own tools keep Claude Code's naming");
 	assert.equal(__test.getSharedSession("pi-ask"), null);
 	assert.equal(existsSync(repoHookRan), false, "a hook from the repo's .claude settings ran");
 });

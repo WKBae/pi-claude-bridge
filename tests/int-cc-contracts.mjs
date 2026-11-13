@@ -188,6 +188,45 @@ test("a tool_use naming an unserved tool is answered by CC, never dispatched to 
 	}
 });
 
+// --- toolAliases: a bare pi name reaching the served MCP tool ---
+
+test("a toolAliases key is dispatched to its MCP target under its own tool_use id; other cases are not", { timeout: 120_000 }, async () => {
+	// src/index.ts forwards a tool_use named by an exact alias key to pi. That is
+	// only safe while CC dispatches the same block to our server: the handler is
+	// keyed by the _meta id, so a forwarded call CC did not dispatch strands pi's
+	// result, and a dispatched call the bridge drops strands the handler.
+	const requests = [];
+	const api = await stubApi(requests, { toolCallsFirst: ["bash", "Bash"] });
+	const calls = [];
+	try {
+		const { toolUses, toolResults } = await collect(query({
+			prompt: "Run bash.",
+			options: providerOptions({
+				maxTurns: 3,
+				mcpServers: toolServer([noArgTool("bash")], calls),
+				toolAliases: { bash: "mcp__custom-tools__bash" },
+				env: { ...process.env, ANTHROPIC_BASE_URL: api.url, ENABLE_CLAUDEAI_MCP_SERVERS: "0", DISABLE_AUTO_COMPACT: "1", CLAUDE_CODE_ELEGANT_MEADOW: "0" },
+			}),
+		}));
+		assert.deepEqual(toolUses.map((use) => use.id), ["toolu_stub_0", "toolu_stub_1"], JSON.stringify(toolUses));
+
+		assert.deepEqual(calls.map((c) => [c.name, c.meta?.[TOOL_USE_ID_META]]), [["bash", "toolu_stub_0"]],
+			`only the exact alias key may reach the server, under its own id: ${JSON.stringify(calls)}`);
+		const aliased = toolResults.find((block) => block.tool_use_id === "toolu_stub_0");
+		assert.ok(aliased && !aliased.is_error, `alias call got an error result: ${JSON.stringify(aliased)}`);
+		const capitalized = toolResults.find((block) => block.tool_use_id === "toolu_stub_1");
+		assert.ok(capitalized?.is_error && JSON.stringify(capitalized.content).includes("No such tool available"),
+			`CC did not self-answer \`Bash\`: ${JSON.stringify(capitalized)}`);
+
+		// The resent history keeps the name the model emitted, so the alias costs
+		// no cache rewrite of earlier turns.
+		const followUp = JSON.stringify(requests[1]?.messages ?? []);
+		assert.match(followUp, /"name":"bash"/, "CC rewrote the alias name in the resent history");
+	} finally {
+		api.close();
+	}
+});
+
 // --- Result shapes ---
 
 test("is_error can be true on a result whose subtype is still success", { timeout: 120_000 }, async () => {

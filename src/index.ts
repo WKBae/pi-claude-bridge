@@ -811,7 +811,7 @@ async function runOutOfBandStep(
 	};
 
 	try {
-		const { mcpTools, customToolNameToSdk, customToolNameToPi } = resolveMcpTools(context);
+		const { mcpTools, customToolNameToSdk, customToolNameToPi, toolAliases } = resolveMcpTools(context);
 		const history = context.messages;
 		const priorMessages = history.slice(0, turnStart(history));
 		const promptBlocks = extractUserPromptBlocks(history);
@@ -864,7 +864,7 @@ async function runOutOfBandStep(
 				model: cliModel,
 				// Same reason as the live path: thinking text only streams when summarized.
 				...(effort ? { effort, extraArgs: { "thinking-display": "summarized" } } : {}),
-				...(mcpServers ? { mcpServers } : {}),
+				...(mcpServers ? { mcpServers, toolAliases } : {}),
 				...(resume ? { resume } : {}),
 				...(claudeExecutable ? { pathToClaudeCodeExecutable: claudeExecutable } : {}),
 				...makeCliDebugOptions("out-of-band-step"),
@@ -1127,6 +1127,7 @@ export const __test = {
 	armStaleContexts,
 	discardRewrittenQuery,
 	contextForToolResults,
+	resolveMcpTools,
 	isQueryAbandoned: (q: object) => abandonedQueries.has(q),
 	get activeQueryContexts() {
 		return activeQueryContexts;
@@ -1173,16 +1174,21 @@ function mapToolName(name: string): string {
 }
 
 // Provider path: the query runs with `tools: []`, so the only tools CC can
-// legitimately call are the pi tools we serve over MCP. Any other name is the
-// model hallucinating a builtin (`bash`, `Bash`, `Edit`, an MCP server we don't
-// serve). CC answers those itself with "No such tool available" and retries
-// inside the same query, never dispatching them to our MCP server — so a tool
-// call under such a name must not reach pi. Forwarding one ran a tool CC never
-// dispatched (real side effects) and, because the retry carries a fresh
-// tool_use id, left the handler for the retry with no result to release it:
-// pi's result arrived keyed to the dead id, and both sides deadlocked.
+// legitimately call are the pi tools we serve over MCP, under their MCP name or
+// under the bare pi name registered as a toolAliases key. Any other name is the
+// model hallucinating a builtin (`Bash`, `Edit`, an MCP server we don't serve).
+// CC answers those itself with "No such tool available" and retries inside the
+// same query, never dispatching them to our MCP server — so a tool call under
+// such a name must not reach pi. Forwarding one ran a tool CC never dispatched
+// (real side effects) and, because the retry carries a fresh tool_use id, left
+// the handler for the retry with no result to release it: pi's result arrived
+// keyed to the dead id, and both sides deadlocked. CC matches alias keys by
+// exact name, so only MCP names get the case-folded lookup.
 function piToolNameFor(name: string, customToolNameToPi: Map<string, string>): string | undefined {
-	return customToolNameToPi.get(name) ?? customToolNameToPi.get(name.toLowerCase());
+	const exact = customToolNameToPi.get(name);
+	if (exact) return exact;
+	const folded = name.toLowerCase();
+	return folded.startsWith(MCP_TOOL_PREFIX) ? customToolNameToPi.get(folded) : undefined;
 }
 
 // Renames for Claude Code SDK param names that differ from pi's native names.
@@ -1311,16 +1317,21 @@ function contextForToolResults(results: McpResult[], piSessionId: string | null)
 	return undefined;
 }
 
+/** `toolAliases` maps each served tool's bare pi name to its MCP name. The model
+ *  sometimes calls `bash` instead of `mcp__custom-tools__bash`; the alias lets CC
+ *  dispatch that call to our server. */
 function resolveMcpTools(context: Context, excludeToolName?: string): {
 	mcpTools: Tool[];
 	customToolNameToSdk: Map<string, string>;
 	customToolNameToPi: Map<string, string>;
+	toolAliases: Record<string, string>;
 } {
 	const mcpTools: Tool[] = [];
 	const customToolNameToSdk = new Map<string, string>();
 	const customToolNameToPi = new Map<string, string>();
+	const toolAliases: Record<string, string> = {};
 
-	if (!context.tools) return { mcpTools, customToolNameToSdk, customToolNameToPi };
+	if (!context.tools) return { mcpTools, customToolNameToSdk, customToolNameToPi, toolAliases };
 
 	for (const tool of context.tools) {
 		if (tool.name === excludeToolName) continue;
@@ -1330,9 +1341,11 @@ function resolveMcpTools(context: Context, excludeToolName?: string): {
 		customToolNameToSdk.set(tool.name.toLowerCase(), sdkName);
 		customToolNameToPi.set(sdkName, tool.name);
 		customToolNameToPi.set(sdkName.toLowerCase(), tool.name);
+		customToolNameToPi.set(tool.name, tool.name);
+		toolAliases[tool.name] = sdkName;
 	}
 
-	return { mcpTools, customToolNameToSdk, customToolNameToPi };
+	return { mcpTools, customToolNameToSdk, customToolNameToPi, toolAliases };
 }
 
 // Creates an MCP server that bridges pi tools to the SDK. Each tool handler
@@ -2299,7 +2312,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 	const queryCtx = new QueryContext();
 	debug(`provider: fresh query setup, isReentrant=${isReentrant}, activeContexts=${activeQueryContexts.size}`);
 
-	const { mcpTools, customToolNameToSdk, customToolNameToPi } = resolveMcpTools(context, askClaudeToolName);
+	const { mcpTools, customToolNameToSdk, customToolNameToPi, toolAliases } = resolveMcpTools(context, askClaudeToolName);
 	// Checked first: a failure here leaves no half-built query behind — in particular
 	// no stream claimed on the shared context that nobody will ever end.
 	try { traceAssertReady(); } catch (err) { return failBeforeQuery(err); }
@@ -2449,7 +2462,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 			systemPrompt,
 			extraArgs,
 			...(effort ? { effort } : {}),
-			...(mcpServers ? { mcpServers } : {}),
+			...(mcpServers ? { mcpServers, toolAliases } : {}),
 			...(resumeSessionId ? { resume: resumeSessionId } : {}),
 			...(syncResult.forkAt ? { forkSession: true, resumeSessionAt: syncResult.forkAt } : {}),
 			// --session-id names a fresh launch or a fork's target; a prewritten

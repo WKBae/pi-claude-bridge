@@ -81,6 +81,7 @@ it("native Claude Code accepts import, restart fork, prefix-write and AskClaude 
 	const prior = [user("first question"), say("first answer")];
 	const second = await turn([...prior, user("second")]);
 	assert.equal(launches[0].env.PROVIDER_ENV_PROBE, "1", "pi's provider env reaches Claude Code");
+	assert.deepEqual(launches[0].toolAliases, { read: "mcp__custom-tools__read" }, "a bare pi tool name dispatches to the served tool");
 	assert.equal(launches[0].sessionId, undefined, "row 2 resumes its written import");
 	assert.ok(launches[0].resume);
 	assert.match(requests.at(-1), /first answer/);

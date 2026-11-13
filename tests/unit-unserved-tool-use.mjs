@@ -1,13 +1,16 @@
 /**
- * Claude sometimes calls a Claude Code builtin by its bare name (`bash`, `Bash`,
- * `Edit`) instead of the `mcp__custom-tools__*` name we serve. The provider runs
- * CC with `tools: []`, so CC rejects those itself ("No such tool available") and
- * retries in the same query with a *fresh* tool_use id — it never dispatches the
- * bogus call to our MCP server.
+ * Claude sometimes calls a tool by a name we do not serve (`Bash`, `Edit`, an MCP
+ * server we don't run). The provider runs CC with `tools: []`, so CC rejects those
+ * itself ("No such tool available") and retries in the same query with a *fresh*
+ * tool_use id — it never dispatches the bogus call to our MCP server.
  *
- * Forwarding one to pi therefore ran a tool CC never asked for and deadlocked the
- * turn: pi's result came back keyed to the dead id, so the handler waiting on the
- * retry's id was never released and CC stalled until it aborted.
+ * Forwarding one to pi would run a tool CC never asked for and deadlock the turn:
+ * pi's result would come back keyed to the dead id, so the handler waiting on the
+ * retry's id is never released and CC stalls until it aborts.
+ *
+ * A served tool's bare pi name (`bash`) is a toolAliases key, which CC dispatches
+ * to the MCP tool under the call's own id, so that call must reach pi. CC matches
+ * alias keys by exact name (tests/int-cc-contracts.mjs), so `Bash` stays unserved.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -16,7 +19,7 @@ import { QueryContext } from "../src/query-state.js";
 const { __test } = await import("../src/index.js");
 
 const fakeModel = { api: "anthropic-messages", provider: "anthropic", id: "test-model" };
-const toolMap = new Map([["mcp__custom-tools__bash", "bash"]]);
+const { customToolNameToPi: toolMap } = __test.resolveMcpTools({ tools: [{ name: "bash", description: "", parameters: {} }] });
 
 function fakeStream() {
 	const events = [];
@@ -48,7 +51,7 @@ describe("tool_use for a tool we do not serve", () => {
 	it("is skipped, and only the retry under the served name reaches pi", async () => {
 		const c = makeCtx();
 		await consume(c, [
-			...toolUseTurn("bash", "toolu_phantom"),
+			...toolUseTurn("Bash", "toolu_phantom"),
 			...toolUseTurn("mcp__custom-tools__bash", "toolu_retry"),
 		]);
 
@@ -75,12 +78,23 @@ describe("tool_use for a tool we do not serve", () => {
 		await consume(c, [{
 			type: "assistant",
 			message: { content: [
-				{ type: "tool_use", name: "bash", id: "toolu_phantom", input: { command: "ls" } },
+				{ type: "tool_use", name: "Bash", id: "toolu_phantom", input: { command: "ls" } },
 				{ type: "tool_use", name: "mcp__custom-tools__bash", id: "toolu_retry", input: { command: "ls" } },
 			] },
 		}]);
 
 		const toolCalls = c.turnOutput.content.filter((b) => b.type === "toolCall");
 		assert.deepStrictEqual(toolCalls.map((b) => [b.name, b.id]), [["bash", "toolu_retry"]]);
+	});
+});
+
+describe("tool_use under a served tool's bare pi name", () => {
+	it("reaches pi under its own id, as CC dispatches it through toolAliases", async () => {
+		const c = makeCtx();
+		await consume(c, toolUseTurn("bash", "toolu_alias"));
+
+		const toolCalls = c.turnOutput.content.filter((b) => b.type === "toolCall");
+		assert.deepStrictEqual(toolCalls.map((b) => [b.name, b.id]), [["bash", "toolu_alias"]]);
+		assert.deepStrictEqual(c.turnToolCallIds, ["toolu_alias"]);
 	});
 });

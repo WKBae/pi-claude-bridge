@@ -6,6 +6,7 @@
 - **Fix: no 400 loop when the last turn converts to nothing (#248)** — A rebuilt session whose tail was thinking from another provider, or a reply cut off mid-thought, ended on a placeholder the API rejects, and every retry failed the same way. That turn is now dropped, in the provider and in AskClaude. Thanks @vnetmx.
 - **Add: `provider.disableAllHooks` (#269, #317)** — Stops Claude Code from running your `~/.claude/settings.json` and plugin hooks inside bridge turns, for setups where a pi extension runs them instead. Thanks @novarii and @voiji.
 - **Add: `provider.userSettings: false` skips `~/.claude/settings.json` (#252)** — Claude Code then runs bridge turns without the user's hooks, plugins, `env` and `apiKeyHelper`; defaults to `true` for backward compatibility. Thanks @Nyuuk.
+- **Fix: Claude calls pi tools by their pi names** — Claude Code now serves pi tools as `bash`, `read`, … instead of `mcp__custom-tools__bash`, matching the names pi's prompt and skills use, so calls under the pi name no longer fail with "No such tool available"; the MCP names stay callable as tool aliases for earlier turns.
 
 ## 0.13.3 — 2026-12-09
 

@@ -740,6 +740,7 @@ export const __test = {
 	armStaleContexts,
 	discardRewrittenQuery,
 	contextForToolResults,
+	resolveMcpTools,
 	get activeQueryContexts() {
 		return activeQueryContexts;
 	},
@@ -778,15 +779,16 @@ export const __test = {
 // --- Provider helpers: tool name mapping ---
 
 // Provider path: the query runs with `tools: []`, so the only tools CC can
-// legitimately call are the pi tools we serve over MCP. Any other name is the
-// model hallucinating a builtin (`bash`, `Bash`, `Edit`, an MCP server we don't
+// legitimately call are the pi tools we serve over MCP, under their pi name or
+// under the `mcp__custom-tools__` name that is a toolAliases key. Any other name
+// is the model hallucinating a builtin (`Bash`, `Edit`, an MCP server we don't
 // serve). CC answers those itself with "No such tool available" and retries
 // inside the same query, never dispatching them to our MCP server — so a tool
 // call under such a name must not reach pi. Forwarding one ran a tool CC never
 // dispatched (real side effects) and, because the retry carries a fresh
 // tool_use id, left the handler for the retry with no result to release it:
 // pi's result arrived keyed to the dead id, and both sides deadlocked.
-// Names match exactly: CC dispatches only the name we serve, so a served name
+// Names match exactly: CC dispatches only the names above, so a served name
 // in the wrong case is one of these too.
 function piToolNameFor(name: string, customToolNameToPi: Map<string, string>): string | undefined {
 	return customToolNameToPi.get(name);
@@ -887,22 +889,34 @@ function contextForToolResults(results: McpResult[], piSessionId: string | null)
 	return undefined;
 }
 
+/** Serves SDK MCP tools to the model under their own names instead of
+ *  `mcp__<server>__<name>`, so the model calls pi's tools by the names pi's
+ *  prompt, skills and context files use. */
+const MCP_NO_PREFIX_ENV = { CLAUDE_AGENT_SDK_MCP_NO_PREFIX: "1" } as const;
+
+/** Claude Code serves our MCP tools under their pi names (MCP_NO_PREFIX_ENV), the
+ *  names pi's prompt and skills use. `toolAliases` keeps the `mcp__custom-tools__`
+ *  name callable, since a session's earlier turns may show tool calls under it. */
 function resolveMcpTools(context: Context): {
 	mcpTools: Tool[];
 	customToolNameToSdk: Map<string, string>;
 	customToolNameToPi: Map<string, string>;
+	toolAliases: Record<string, string>;
 } {
 	const mcpTools = context.tools ?? [];
 	const customToolNameToSdk = new Map<string, string>();
 	const customToolNameToPi = new Map<string, string>();
+	const toolAliases: Record<string, string> = {};
 	for (const tool of mcpTools) {
-		const sdkName = `${MCP_TOOL_PREFIX}${tool.name}`;
-		customToolNameToSdk.set(tool.name, sdkName);
-		customToolNameToSdk.set(tool.name.toLowerCase(), sdkName);
-		customToolNameToPi.set(sdkName, tool.name);
+		const prefixedName = `${MCP_TOOL_PREFIX}${tool.name}`;
+		customToolNameToSdk.set(tool.name, tool.name);
+		customToolNameToSdk.set(tool.name.toLowerCase(), tool.name);
+		customToolNameToPi.set(tool.name, tool.name);
+		customToolNameToPi.set(prefixedName, tool.name);
+		toolAliases[prefixedName] = tool.name;
 	}
 
-	return { mcpTools, customToolNameToSdk, customToolNameToPi };
+	return { mcpTools, customToolNameToSdk, customToolNameToPi, toolAliases };
 }
 
 // Creates an MCP server that bridges pi tools to the SDK. Each tool handler
@@ -1615,6 +1629,13 @@ async function consumeQuery(
 		if (message.type === "system" && message.subtype === "init") {
 			capturedSessionId = message.session_id;
 			traceEvent("query-init", { queryId: traceQueryId, ccSession: capturedSessionId, claudeCodeVersion: message.claude_code_version });
+			// A Claude Code that ignores MCP_NO_PREFIX_ENV lists our tools under their
+			// MCP names and the toolAliases pointing those names at the pi names
+			// resolve to no tool, so every call would fail.
+			if (message.tools?.some((name) => name.startsWith(MCP_TOOL_PREFIX))) {
+				failure = new Error(`Claude Code ${message.claude_code_version} does not support ${Object.keys(MCP_NO_PREFIX_ENV)[0]}; pi tools need a newer Claude Code`);
+				break;
+			}
 		}
 		if (!queryCtx.currentPiStream || !queryCtx.turnOutput) continue;
 
@@ -1943,7 +1964,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 	// Tools and trace readiness are resolved before anything is claimed or reset, so a
 	// failure here leaves no half-built query behind -- in particular no stream claimed on
 	// the shared context that nobody will ever end.
-	const { mcpTools, customToolNameToSdk, customToolNameToPi } = resolveMcpTools(context);
+	const { mcpTools, customToolNameToSdk, customToolNameToPi, toolAliases } = resolveMcpTools(context);
 	// pi's own prompt, whole: toBridgeContext joined pi's sections via pi-ai. No
 	// capture lookup -- the prompt is forwarded as-is, as the preset's append by
 	// default or as a plain string when provider.systemPromptPreset is off.
@@ -2090,7 +2111,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		const childProcess = new QueryProcess(cliDebug.stderr);
 		const queryOptions: NonNullable<Parameters<typeof query>[0]["options"]> = {
 			cwd,
-			env: childEnv,
+			env: { ...childEnv, ...MCP_NO_PREFIX_ENV },
 			tools: [],
 			permissionMode: "bypassPermissions",
 			includePartialMessages: true,
@@ -2123,7 +2144,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 			extraArgs,
 			...(effort ? { effort } : {}),
 			...(thinking ? { thinking } : {}),
-			...(mcpServers ? { mcpServers } : {}),
+			...(mcpServers ? { mcpServers, toolAliases } : {}),
 			...(resumeSessionId ? { resume: resumeSessionId } : {}),
 			...(syncResult.forkAt ? { forkSession: true, resumeSessionAt: syncResult.forkAt } : {}),
 			// --session-id names a fresh launch or a fork's target; a prewritten

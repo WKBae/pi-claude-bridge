@@ -77,6 +77,7 @@ Config: `~/.pi/agent/claude-bridge.json` (global) or the project Pi config direc
 - `forceTwoHundredK` — array of model ids to pin to 200K context (bare id, no `[1m]` suffix). Use if pi-ai declares a model at 1M but Claude Code won't serve it on your plan.
 - `strictMcpConfig` — block MCP servers from `~/.claude.json` / `.mcp.json` (default `true`). Cloud MCP (Gmail/Drive via claude.ai OAuth) is always blocked.
 - `autoMemoryEnabled` — enable Claude Code's auto-memory system (default `false`)
+- `cacheKeepAlivePings` — how many times an idle session may refresh its prompt cache (default `0`, off). Claude Code caches with a 1-hour TTL; 58 minutes after the last request, the bridge forks the session and sends a short request that reads the cache instead of letting it expire, then repeats while the cache still hits, up to this many times. A session whose cache was written with a 5-minute TTL is not pinged. Each ping costs about a tenth of the cached prefix; a session that expired pays twice its size on the next turn. Every ping shows a notification. Pings run Claude Code like a normal turn, so hooks in `~/.claude/settings.json` fire for them too.
 - `pathToClaudeCodeExecutable` — path to the `claude` binary. Useful if your OS/filesystem has the SDK's bundled musl/glibc binaries in a place where they can't run. For example, with Nix you can set the binary to e.g. `"/home/you/.nix-profile/bin/claude"`.
 
 

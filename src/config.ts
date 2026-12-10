@@ -37,6 +37,9 @@ export interface Config {
 		// Model ids (e.g. "claude-future-9") whose declared 1M context Claude Code
 		// does not actually serve; pins them to the bare id at 200K.
 		forceTwoHundredK?: string[];
+		// Consecutive cache keep-alive pings an idle session may send, one shortly
+		// before its prompt cache would expire. 0 or unset turns them off.
+		cacheKeepAlivePings?: number;
 	};
 }
 

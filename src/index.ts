@@ -30,6 +30,7 @@ import {
 } from "./prompt-capture.js";
 import { collectCarriedAttachments } from "./attachments.js";
 import { createToolServer } from "./mcp-server.js";
+import { sharedCacheKeepAlive, type PingOutcome } from "./cache-keepalive.js";
 import { buildActionSummary, type ToolCallState } from "./askclaude-ui.js";
 import { askClaudeCallTags, askClaudeToolDescription, buildAskClaudeParams, resolveAskClaudeDefaults, resolveAskClaudeMode, type AskClaudeMode } from "./askclaude-schema.js";
 import { nonSystemMessages, toBridgeContext } from "./transcript.js";
@@ -1065,13 +1066,8 @@ function resolveMcpTools(context: Context, excludeToolName?: string): {
 // it, and a handler that runs first parks its resolver in `pendingToolCalls`.
 // Handlers close over the captured `queryCtx`, ensuring they operate on the
 // correct query's state while multiple queries run concurrently.
-function buildMcpServers(tools: Tool[], queryCtx: QueryContext): Record<string, ReturnType<typeof createToolServer>> | undefined {
-	if (!tools.length) return undefined;
-	const mcpTools = tools.map((tool) => ({
-		name: tool.name,
-		description: tool.description,
-		inputSchema: tool.parameters,
-		handler: async (toolCallId: string) => {
+function buildMcpServers(tools: Tool[], queryCtx: QueryContext): McpServers | undefined {
+	return toolServers(tools, (tool) => async (toolCallId: string) => {
 			if (queryCtx.pendingResults.has(toolCallId)) {
 				const result = queryCtx.pendingResults.get(toolCallId)!;
 				queryCtx.pendingResults.delete(toolCallId);
@@ -1082,9 +1078,84 @@ function buildMcpServers(tools: Tool[], queryCtx: QueryContext): Record<string, 
 			return new Promise<McpResult>((resolve) => {
 				queryCtx.pendingToolCalls.set(toolCallId, { toolName: tool.name, resolve });
 			});
-		},
+	});
+}
+
+type McpServers = Record<string, ReturnType<typeof createToolServer>>;
+
+/** pi's tools as Claude Code sees them, each answered by `handlerFor(tool)`. */
+function toolServers(tools: Tool[], handlerFor: (tool: Tool) => (toolCallId: string) => Promise<McpResult>): McpServers | undefined {
+	if (!tools.length) return undefined;
+	const mcpTools = tools.map((tool) => ({
+		name: tool.name,
+		description: tool.description,
+		inputSchema: tool.parameters,
+		handler: handlerFor(tool),
 	}));
 	return { [MCP_SERVER_NAME]: createToolServer(MCP_SERVER_NAME, mcpTools) };
+}
+
+type ProviderQueryOptions = NonNullable<Parameters<typeof query>[0]["options"]>;
+
+/** The options of a provider query that shape its API request. The cache
+ *  keep-alive ping is built from these too: a ping whose request differed from
+ *  the session's own would miss the cache and write the whole prefix instead of
+ *  reading it. */
+function providerQueryOptions(p: {
+	cwd: string;
+	env: NodeJS.ProcessEnv;
+	systemPromptAppend: string | undefined;
+	cliModel: string;
+	effort: EffortLevel | undefined;
+	mcpServers: McpServers | undefined;
+}): ProviderQueryOptions {
+	// MCP auto-loading suppression: CC reads MCP servers from ~/.claude.json (top-level
+	// + per-project) and .mcp.json. Since pi executes tools (not CC), those are pure
+	// token overhead. --strict-mcp-config tells the binary to use ONLY mcpServers passed
+	// programmatically and ignore filesystem MCP entries.
+	const strictMcpConfigEnabled = providerSettings.strictMcpConfig !== false;
+	const claudeExecutable = providerSettings.pathToClaudeCodeExecutable;
+
+	const extraArgs: Record<string, string | null> = { model: p.cliModel, "replay-user-messages": null };
+	if (strictMcpConfigEnabled) extraArgs["strict-mcp-config"] = null;
+	// Opus 4.7 defaults thinking.display to "omitted" (empty thinking text in stream).
+	// Force summarized so thinking_delta events arrive. See anthropics/claude-agent-sdk-python#830.
+	if (p.effort) extraArgs["thinking-display"] = "summarized";
+
+	return {
+		cwd: p.cwd,
+		env: p.env,
+		tools: [],
+		permissionMode: "bypassPermissions",
+		includePartialMessages: true,
+		// User settings only. A repo's .claude/settings.json and settings.local.json can
+		// carry hooks, apiKeyHelper, env and plugins, and Claude Code trusts the workspace
+		// when it isn't interactive, so they would run with no prompt. ~/.claude/settings.json
+		// still loads: Bedrock/Vertex users keep env and apiKeyHelper there.
+		settingSources: ["user"] as SettingSource[],
+		// includeGitInstructions:false drops the gitStatus block from the preset.
+		// That block is the trailing suffix of the cached system block, and a
+		// git-state transition (new file, staging, commit) rewrites it — busting
+		// the prompt cache for the whole conversation from there on (see
+		// diag/probe-git-cache.mjs). The bridge re-invokes CC per turn, so this
+		// hit on every transition. Cost here is nil: the setting also strips
+		// CC's git-workflow guidance from its Bash tool prompt, but the provider
+		// path runs CC with `tools: []`, so those definitions never ship.
+		// AskClaude keeps CC's native tools and its guidance — unaffected.
+		settings: {
+			...claudeCodeSettings(providerSettings),
+			claudeMdExcludes: CLAUDE_MD_EXCLUDES,
+			includeGitInstructions: false,
+		},
+		systemPrompt: {
+			type: "preset", preset: "claude_code",
+			append: p.systemPromptAppend ? p.systemPromptAppend : undefined,
+		},
+		extraArgs,
+		...(p.effort ? { effort: p.effort } : {}),
+		...(p.mcpServers ? { mcpServers: p.mcpServers } : {}),
+		...(claudeExecutable ? { pathToClaudeCodeExecutable: claudeExecutable } : {}),
+	};
 }
 
 // --- Usage helpers ---
@@ -1596,6 +1667,14 @@ async function consumeQuery(
 		if (message.type === "stream_event" && (message as any).event?.type === "message_start") {
 			const started = (message as any).event.message;
 			traceEvent("api-message", { queryId: traceQueryId, apiMessageId: started?.id ?? null, model: started?.model ?? null, usage: started?.usage ?? null });
+			if (message.parent_tool_use_id === null) {
+				const usage = started?.usage;
+				queryCtx.lastRequest = {
+					at: Date.now(),
+					cached: (usage?.cache_read_input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0),
+					shortTtl: Boolean(queryCtx.lastRequest?.shortTtl || usage?.cache_creation?.ephemeral_5m_input_tokens),
+				};
+			}
 		}
 		let resultError: string | undefined;
 		if (message.type === "result") {
@@ -1866,8 +1945,105 @@ function dropParkedQuery(c: QueryContext): void {
 
 /** Provider entry point. Pi calls this for each new prompt and each tool result.
  *  Two cases: tool result delivery (active query) or fresh query. */
+/** What a keep-alive ping needs to repeat a completed provider query's request. */
+interface KeepAliveSnapshot {
+	piSessionId: string;
+	state: SessionState;
+	cliModel: string;
+	systemPromptAppend: string | undefined;
+	effort: EffortLevel | undefined;
+	mcpTools: Tool[];
+	env: Record<string, string> | undefined;
+	/** Input tokens the query's last request read from or wrote to the cache:
+	 *  the prefix a ping must read whole to count as a hit. */
+	cached: number;
+}
+
+const KEEPALIVE_PROMPT = "Reply with only: ok";
+const KEEPALIVE_TIMEOUT_MS = 2 * 60_000;
+
+function armCacheKeepAlive(snapshot: KeepAliveSnapshot, touchedAt: number): void {
+	const configured = providerSettings.cacheKeepAlivePings;
+	const maxPings = typeof configured === "number" && Number.isInteger(configured) && configured > 0 ? configured : 0;
+	sharedCacheKeepAlive().arm(snapshot.piSessionId, touchedAt, maxPings,
+		(signal, attempt) => sendCacheKeepAlive(snapshot, signal, attempt, maxPings));
+}
+
+/** Forks the session at its last record and sends one request built like the
+ *  session's own, so the API reads the cached prefix and refreshes its TTL. The
+ *  query closes at the first response event: the reply itself is not needed. */
+async function sendCacheKeepAlive(s: KeepAliveSnapshot, signal: AbortSignal, attempt: number, maxPings: number): Promise<PingOutcome | null> {
+	const skip = (why: string) => {
+		debug(`keepalive: no ping for ${s.piSessionId}: ${why}`);
+		return null;
+	};
+	const state = s.state;
+	if (sessionStateFor(s.piSessionId) !== state) return skip("session changed");
+	if (state.dirtyTail) return skip("dirty tail");
+	if (historyRewrittenBySession.has(s.piSessionId)) return skip("history rewritten");
+	if ([...activeQueryContexts].some((c) => c.piSessionId === s.piSessionId)) return skip("query in flight");
+	if (sessionWriters.has(state.ccSessionId)) return skip("transcript still being written");
+	const { cutCount } = compareHistory(state.digests, state);
+	if (!cutCount || cutCount !== state.digests.length) return skip("session does not end at a fork point");
+	let forkAt: string;
+	try { forkAt = resolveRecordingCut(readTranscript(state), state, cutCount).uuid; }
+	catch (error) { return skip(errorMessage(error)); }
+
+	const forkId = randomUUID();
+	const cliDebug = makeCliDebugOptions("keepalive");
+	const childProcess = new QueryProcess(cliDebug.stderr);
+	const controller = new AbortController();
+	const abort = () => controller.abort();
+	signal.addEventListener("abort", abort, { once: true });
+	const timer = setTimeout(abort, KEEPALIVE_TIMEOUT_MS);
+	const refuse = () => async (): Promise<McpResult> => ({ content: [{ type: "text", text: "Tools are unavailable." }], isError: true });
+	const options: ProviderQueryOptions = {
+		...providerQueryOptions({
+			cwd: state.cwd, env: ccChildEnv(s.env), systemPromptAppend: s.systemPromptAppend,
+			cliModel: s.cliModel, effort: s.effort, mcpServers: toolServers(s.mcpTools, refuse),
+		}),
+		resume: state.ccSessionId,
+		forkSession: true,
+		resumeSessionAt: forkAt,
+		sessionId: forkId,
+		maxTurns: 1,
+		abortController: controller,
+		...cliDebug,
+		spawnClaudeCodeProcess: childProcess.spawn,
+	};
+	let sdkQuery: ReturnType<typeof query> | undefined;
+	try {
+		sdkQuery = queryImpl({ prompt: KEEPALIVE_PROMPT, options });
+		for await (const message of sdkQuery) {
+			if (message.type === "result") return skip(`query ended without a request: ${message.subtype}`);
+			if (message.type !== "stream_event" || message.parent_tool_use_id !== null || message.event.type !== "message_start") continue;
+			const usage = message.event.message.usage;
+			const read = usage.cache_read_input_tokens ?? 0;
+			const hit = read >= s.cached;
+			debug(`keepalive: ping ${attempt}/${maxPings} ${s.piSessionId} read=${read} expected=${s.cached} write=${usage.cache_creation_input_tokens ?? 0}`);
+			const progress = `${attempt}/${maxPings}`;
+			if (hit) piUI?.notify(`Claude cache keep-alive ping ${progress}: refreshed ${read.toLocaleString("en-US")} cached tokens`, "info");
+			else piUI?.notify(`Claude cache keep-alive ping ${progress}: cache miss (read ${read.toLocaleString("en-US")} of ${s.cached.toLocaleString("en-US")} tokens); no further pings for this session`, "warning");
+			return { requestAt: Date.now(), hit };
+		}
+		return skip("query ended without a request");
+	} catch (error) {
+		return skip(controller.signal.aborted ? "aborted" : errorMessage(error));
+	} finally {
+		clearTimeout(timer);
+		signal.removeEventListener("abort", abort);
+		try { sdkQuery?.close(); } catch {}
+		childProcess.close();
+		await childProcess.exited;
+		deleteSession(forkId, state.cwd, process.env.CLAUDE_CONFIG_DIR);
+	}
+}
+
 function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: SimpleStreamOptions): AssistantMessageEventStream {
 	showStartupNoticeOnce();
+	// Any request for this session either touches its cache itself or follows a
+	// change that leaves a ping nothing to keep; the query that completes re-arms.
+	if (options?.sessionId) sharedCacheKeepAlive().cancel(options.sessionId);
 	// pi hands providers a transcript (prompt/tools folded into system messages) — fold it
 	// back out to the prompt/tools fields every syncSharedSession call and
 	// prompt-capture lookup below assumes (issue #106).
@@ -2117,21 +2293,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 			.catch((error) => debug(`provider: initial prompt push rejected:`, error));
 		queryCtx.promptStream = promptStream;
 		const mcpServers = buildMcpServers(mcpTools, queryCtx);
-
-		// MCP auto-loading suppression: CC reads MCP servers from ~/.claude.json (top-level
-		// + per-project) and .mcp.json. Since pi executes tools (not CC), those are pure
-		// token overhead. --strict-mcp-config tells the binary to use ONLY mcpServers passed
-		// programmatically and ignore filesystem MCP entries.
-		const strictMcpConfigEnabled = providerSettings.strictMcpConfig !== false;
-		const claudeExecutable = providerSettings.pathToClaudeCodeExecutable;
-
 		const effort = effortForReasoning(model, options?.reasoning);
-
-		const extraArgs: Record<string, string | null> = { model: cliModel, "replay-user-messages": null };
-		if (strictMcpConfigEnabled) extraArgs["strict-mcp-config"] = null;
-		// Opus 4.7 defaults thinking.display to "omitted" (empty thinking text in stream).
-		// Force summarized so thinking_delta events arrive. See anthropics/claude-agent-sdk-python#830.
-		if (effort) extraArgs["thinking-display"] = "summarized";
 
 		// Suppress claude.ai cloud MCP servers (Figma/Canva/etc. auto-discovered via OAuth
 		// when the user is logged into Anthropic). These are a separate code path from
@@ -2150,44 +2312,13 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		}, ccChildEnv(options?.env));
 		const cliDebug = makeCliDebugOptions("provider");
 		const childProcess = new QueryProcess(cliDebug.stderr);
-		const queryOptions: NonNullable<Parameters<typeof query>[0]["options"]> = {
-			cwd,
-			env: childEnv,
-			tools: [],
-			permissionMode: "bypassPermissions",
-			includePartialMessages: true,
-			// User settings only. A repo's .claude/settings.json and settings.local.json can
-			// carry hooks, apiKeyHelper, env and plugins, and Claude Code trusts the workspace
-			// when it isn't interactive, so they would run with no prompt. ~/.claude/settings.json
-			// still loads: Bedrock/Vertex users keep env and apiKeyHelper there.
-			settingSources: ["user"] as SettingSource[],
-			// includeGitInstructions:false drops the gitStatus block from the preset.
-			// That block is the trailing suffix of the cached system block, and a
-			// git-state transition (new file, staging, commit) rewrites it — busting
-			// the prompt cache for the whole conversation from there on (see
-			// diag/probe-git-cache.mjs). The bridge re-invokes CC per turn, so this
-			// hit on every transition. Cost here is nil: the setting also strips
-			// CC's git-workflow guidance from its Bash tool prompt, but the provider
-			// path runs CC with `tools: []`, so those definitions never ship.
-			// AskClaude keeps CC's native tools and its guidance — unaffected.
-			settings: {
-				...claudeCodeSettings(providerSettings),
-				claudeMdExcludes: CLAUDE_MD_EXCLUDES,
-				includeGitInstructions: false,
-			},
-			systemPrompt: {
-				type: "preset", preset: "claude_code",
-				append: systemPromptAppend ? systemPromptAppend : undefined,
-			},
-			extraArgs,
-			...(effort ? { effort } : {}),
-			...(mcpServers ? { mcpServers } : {}),
+		const queryOptions: ProviderQueryOptions = {
+			...providerQueryOptions({ cwd, env: childEnv, systemPromptAppend, cliModel, effort, mcpServers }),
 			...(resumeSessionId ? { resume: resumeSessionId } : {}),
 			...(syncResult.forkAt ? { forkSession: true, resumeSessionAt: syncResult.forkAt } : {}),
 			// --session-id names a fresh launch or a fork's target; a prewritten
 			// import resumes its own id, and CC rejects --session-id beside it.
 			...(syncResult.created && (!resumeSessionId || syncResult.forkAt) ? { sessionId: syncResult.targetSessionId } : {}),
-			...(claudeExecutable ? { pathToClaudeCodeExecutable: claudeExecutable } : {}),
 			...cliDebug,
 			spawnClaudeCodeProcess: childProcess.spawn,
 		};
@@ -2195,7 +2326,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		debug("provider: fresh query",
 			`model=${cliModel} msgs=${context.messages.length} tools=${mcpTools.length}`,
 			`resume=${resumeSessionId?.slice(0, 8) ?? "none"} effort=${effort ?? "default"}`,
-			`ctxFiles=${promptCapture?.contextFiles.length ?? 0} strictMcp=${strictMcpConfigEnabled}`,
+			`ctxFiles=${promptCapture?.contextFiles.length ?? 0} strictMcp=${providerSettings.strictMcpConfig !== false}`,
 			`prompt=${promptText.slice(0, 60)}${promptBlocks ? " [+images]" : ""}`);
 
 		// 3. Start SDK query and claim it for this context
@@ -2340,6 +2471,15 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 				activeQueryContexts.delete(queryCtx);
 				finalizeCurrentStream(queryCtx, queryCtx.turnOutput?.stopReason);
 				traceEvent("query-end", { queryId: traceQueryId, outcome: "complete", ccSession: syncResult.targetSessionId });
+				const keptState = sessionStateFor(piSessionId);
+				const lastRequest = queryCtx.lastRequest;
+				// A 5-minute cache entry is gone long before a ping would reach it.
+				if (piSessionId && keptState && lastRequest?.cached && !lastRequest.shortTtl) {
+					armCacheKeepAlive({
+						piSessionId, state: keptState, cliModel, systemPromptAppend, effort, mcpTools,
+						env: options?.env, cached: lastRequest.cached,
+					}, lastRequest.at);
+				}
 			}, failQuery)
 			.finally(async () => {
 				options?.signal?.removeEventListener("abort", onAbort);
@@ -2706,6 +2846,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", (_event, ctx) => {
 		forgetSessionCwd(ctx.sessionManager.getSessionId());
 		closeSessionQueries(ctx.sessionManager.getSessionId());
+		sharedCacheKeepAlive().cancel(ctx.sessionManager.getSessionId());
 		clearSession("session_shutdown");
 	});
 

@@ -74,6 +74,10 @@ export class QueryContext {
 	/** The SDK query's id in the cache trace (src/cache-trace.ts); undefined when
 	 *  tracing is off. Routes a continuation's records to the query it feeds. */
 	traceQueryId: string | undefined;
+	/** The latest main-loop API request of this query: when it started and how many
+	 *  of its input tokens it read from or wrote to the prompt cache. `shortTtl`
+	 *  is set once any request of the query wrote a 5-minute cache entry. */
+	lastRequest: { at: number; cached: number; shortTtl: boolean } | null = null;
 	/** pi rewrote the history this query was built from (session_compact,
 	 *  session_tree in its own pi session). Set by markRebuildForSession, consumed
 	 *  by the tool-result delivery that discards the query. Not session-wide state:

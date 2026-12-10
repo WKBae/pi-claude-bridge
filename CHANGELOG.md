@@ -2,6 +2,7 @@
 
 ## UNRELEASED
 
+- **Add: prompt cache keep-alive pings** — With `provider.cacheKeepAlivePings` set, an idle session forks itself 58 minutes after its last request and sends a short request that refreshes Claude Code's 1-hour prompt cache, so returning later reads the cache instead of rewriting it.
 - **Breaking: pi's system prompt replaces Claude Code's** — Provider turns now send pi's assembled system prompt as Claude Code's whole system prompt instead of appending selected parts to Claude Code's preset, so `--system-prompt`, `before_agent_start` prompt replacements and system-message edits reach Claude, and turns are no longer refused for unrecognised or pi-harness prompts. AskClaude keeps Claude Code's preset.
 - **Fix: Claude calls pi tools by their pi names** — Claude Code now serves pi tools as `bash`, `read`, … instead of `mcp__custom-tools__bash`, matching the names pi's prompt and skills use, so calls under the pi name no longer fail with "No such tool available"; the MCP names stay callable as tool aliases for earlier turns.
 - **Breaking: Claude settings files in the repo and project-level `provider` config are ignored (#198)** — Claude Code's project and local settings (`.claude/settings.json`, `.claude/settings.local.json`) are no longer loaded, so a repo's hooks, `apiKeyHelper` and `env` don't run; `~/.claude/settings.json` still applies. A project `.pi/claude-bridge.json` can no longer set `provider` options, which include the Claude Code executable path; set them at user-level in `~/.pi/agent/claude-bridge.json`. Thanks @superninjv.

@@ -12,7 +12,7 @@ import { PROVIDER_ID, messageContentToText } from "./convert.js";
 import { QueryProcess } from "./query-process.js";
 import { readTranscript, resolveRecordingCut, savePrefixSession } from "./session-transcript.js";
 import { debugLogPath, diagLogPath } from "./log-paths.js";
-import { applyLongContext, buildModels, claudeCodeModelId, type LongContextSettings, resolveModel as _resolveModel } from "./models.js";
+import { applyLongContext, buildModels, claudeCodeModelId as _claudeCodeModelId, type LongContextSettings, resolveModel as _resolveModel } from "./models.js";
 import { MCP_SERVER_NAME, MCP_TOOL_PREFIX, renderSkillsBlock } from "./skills.js";
 import { verifyWrittenSession as _verifyWrittenSession } from "./session-verify.js";
 import { extractAllToolResults as _extractAllToolResults, type McpResult } from "./extract-tool-results.js";
@@ -193,6 +193,12 @@ let longContextSettings: LongContextSettings = { plan: "pro", longContextExtraUs
 
 function resolveModel(input: string) {
 	return _resolveModel(MODELS, input);
+}
+
+// Looks the model up in the catalog: pi's copy carries the user's modelOverrides,
+// whose contextWindow moves pi's compaction threshold, not the window requested here.
+function claudeCodeModelId(model: { id: string }): string {
+	return _claudeCodeModelId(MODELS.find((m) => m.id === model.id) ?? { id: model.id }, longContextSettings);
 }
 
 // --- Error handling ---
@@ -563,7 +569,7 @@ async function runIsolatedSummary(
 		const cwd = sessionCwdFor(summarySessionFor(options?.signal) ?? options?.sessionId);
 		const compactProviderSettings = loadConfig(cwd).provider;
 		const claudeExecutable = compactProviderSettings?.pathToClaudeCodeExecutable;
-		const cliModel = claudeCodeModelId(model, longContextSettings);
+		const cliModel = claudeCodeModelId(model);
 		// Honour the caller's reasoning level, same mapping as the provider path.
 		const effort = effortForReasoning(model, options?.reasoning);
 		debug(`compact summary: spawn model=${cliModel} registeredModel=${model.id} effort=${effort ?? "default"} promptLen=${promptText.length}`);
@@ -952,7 +958,7 @@ setTraceNotifier((message) => {
 let piMode: ExtensionContext["mode"] | null = null;
 const activeQueryContexts = new Set<QueryContext>();
 
-// Defaults that silently cost the user something (no Opus 1M on Max) are
+// Defaults that silently cost the user something (no Opus 4.6 1M on Max) are
 // announced once. Deferred to the first bridge query rather
 // than session_start: the notice persists a flag to the global config, and
 // firing it on startup would write that file for every pi session that merely
@@ -1100,7 +1106,7 @@ function recordUsage(output: AssistantMessage, usage: SdkUsage, model: Model<any
 // Log the *served* context window reported by an SDK result message
 // (modelUsage[id].contextWindow), which can differ from the window pi
 // registered (model.contextWindow) when the runtime entitlement doesn't
-// match the docs — e.g. bare Opus served 200K on Pro, or [1m] not honored.
+// match the docs — e.g. [1m] not honored.
 // The result message's modelUsage is otherwise discarded; this makes the
 // gap observable. See issue #18.
 function logServedContextWindow(label: string, message: SDKMessage, model: Model<any>): void {
@@ -2053,7 +2059,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		const cwd = sessionCwdFor(options?.sessionId);
 		// cliModel is the actual id sent to Claude Code (may carry [1m]); model.id is the
 		// pi-registered id. Log cliModel so debug lines reflect what CC actually received.
-		const cliModel = claudeCodeModelId(model, longContextSettings);
+		const cliModel = claudeCodeModelId(model);
 		// Which pi session this query serves — the attribution key for history
 		// rewrites (session_compact / session_tree) and for SessionState above.
 		const piSessionId = options?.sessionId ?? null;
@@ -2399,7 +2405,7 @@ async function promptAndWait(
 	const requestedModel = options?.model ?? "opus";
 	const model = resolveModel(requestedModel);
 	const modelId = model?.id ?? requestedModel;
-	const cliModel = model ? claudeCodeModelId(model, longContextSettings) : modelId;
+	const cliModel = model ? claudeCodeModelId(model) : modelId;
 
 	// AskClaude reads the provider mirror but never writes it or appends to
 	// its file. Same-model calls fork the last valid boundary; other models import.
@@ -2613,7 +2619,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	if (!config.startupNoticeShown && config.provider?.plan === undefined) {
-		pendingNotices.push('Are you using a Max plan? You need to set provider.plan to "max" to unlock 1M context in Opus.');
+		pendingNotices.push('Are you using a Max, Ultra, Team or Enterprise plan? You need to set provider.plan to "max" to unlock 1M context in Opus 4.6.');
 	}
 
 	// Pi session lifecycle events: drop rewrite marks and the stream registration

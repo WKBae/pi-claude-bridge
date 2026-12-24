@@ -56,7 +56,7 @@ async function replay(name) {
 	c.resetTurnState(model);
 	assert.equal(c.turnOutput.usage.cost.total, 0, "new turn has no accumulated cost");
 	// The map the provider path builds from the served tool list: SDK name → pi name.
-	const customToolNameToPi = new Map([["mcp__custom-tools__read", "read"]]);
+	const { customToolNameToPi } = __test.resolveMcpTools({ tools: [{ name: "read", description: "", parameters: {} }] });
 
 	const messages = fixture(name);
 	async function* stream() { for (const m of messages) yield m; }
@@ -163,7 +163,7 @@ describe("replaying a recorded single-tool turn", () => {
 
 		const calls = blocks(ctx, "toolCall");
 		assert.equal(calls.length, 1);
-		assert.equal(calls[0].name, "read", "SDK's mcp__custom-tools__read must arrive as pi's read");
+		assert.equal(calls[0].name, "read", "SDK's read must arrive as pi's read");
 		assert.ok(calls[0].id.startsWith("toolu_"));
 		assert.equal(ctx.turnSawToolCall, true);
 		assert.deepEqual(ctx.turnToolCallIds, [calls[0].id]);

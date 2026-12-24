@@ -50,7 +50,7 @@ const server = createServer(async (request, response) => {
 	response.end([
 		event("message_start", { message: { id: `msg_${n}`, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } }),
 		...block(0, { type: "text", text: "" }, { type: "text_delta", text: `Step ${n}.` }),
-		...calls.flatMap(({ name, json = "{}" }, i) => block(i + 1, { type: "tool_use", id: `toolu_${n}_${i}`, name: `mcp__custom-tools__${name}`, input: {} }, { type: "input_json_delta", partial_json: json })),
+		...calls.flatMap(({ name, json = "{}" }, i) => block(i + 1, { type: "tool_use", id: `toolu_${n}_${i}`, name, input: {} }, { type: "input_json_delta", partial_json: json })),
 		event("message_delta", { delta: { stop_reason: calls.length ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 2 } }),
 		event("message_stop", {}),
 	].join(""));
@@ -130,7 +130,7 @@ it("a call a permissions.deny rule rejects before pi gets it fails the turn", { 
 	const s = session("pi-deny", { permissions: { deny: ["mcp__custom-tools__probe"] } }, [[{ name: "probe" }]]);
 	const message = await s.call();
 	assert.equal(message.stopReason, "error");
-	assert.match(message.errorMessage, /"probe" before pi started running it.*Permission to use mcp__custom-tools__probe has been denied/);
+	assert.match(message.errorMessage, /"probe" before pi started running it.*Permission to use probe has been denied/);
 	await s.nextPrompt();
 });
 
@@ -161,7 +161,7 @@ it("a served name in the wrong case never reaches pi, and the retry under the ex
 	const message = await s.call();
 	assert.equal(message.stopReason, "toolUse");
 	assert.deepEqual(message.content.filter((b) => b.type === "toolCall").map((b) => [b.name, b.id]), [["Shout", `toolu_${requests}_0`]]);
-	assert.ok(bodies.at(-1).includes("No such tool available: mcp__custom-tools__shout"), "Claude Code did not reject the wrong-case name");
+	assert.ok(bodies.at(-1).includes("No such tool available: shout"), "Claude Code did not reject the wrong-case name");
 	s.returnResults(message);
 	assert.equal((await s.call()).stopReason, "stop");
 	assert.ok((await s.nextPrompt()).includes(s.resultText), "pi's result for Shout is missing from the next request");

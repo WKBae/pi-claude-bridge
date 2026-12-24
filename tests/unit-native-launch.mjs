@@ -103,6 +103,7 @@ it("native Claude Code accepts import, restart fork and prefix-write launches", 
 	const prior = [user("first question"), say("first answer")];
 	const second = await turn([...prior, user("second")]);
 	assert.equal(launches[0].env.PROVIDER_ENV_PROBE, "1", "pi's provider env reaches Claude Code");
+	assert.equal(launches[0].env.CLAUDE_AGENT_SDK_MCP_NO_PREFIX, "1", "pi tools are served under their pi names");
 	assert.equal(launches[0].sessionId, undefined, "row 2 resumes its written import");
 	assert.ok(launches[0].resume);
 	assert.match(requests.at(-1), /first answer/);

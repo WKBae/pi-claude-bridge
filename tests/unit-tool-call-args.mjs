@@ -36,7 +36,7 @@ const server = createServer(async (request, response) => {
 		event("content_block_delta", { index, delta }),
 		event("content_block_stop", { index }),
 	];
-	const toolUse = (index, id, name, input) => block(index, { type: "tool_use", id, name: `mcp__custom-tools__${name}`, input: {} },
+	const toolUse = (index, id, name, input) => block(index, { type: "tool_use", id, name: `${name}`, input: {} },
 		{ type: "input_json_delta", partial_json: JSON.stringify(input) });
 	const first = ++requests === 1;
 	response.writeHead(200, { "content-type": "text/event-stream" });

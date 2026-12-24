@@ -39,6 +39,9 @@ export interface Config {
 		// off, making pi's prompt the whole system prompt. Any other value is a startup
 		// error. Loaded config holds "claude_code" when on and omits the key when off.
 		systemPromptPreset?: "claude_code" | false | null;
+		// Consecutive cache keep-alive pings an idle session may send, one shortly
+		// before its prompt cache would expire. 0 or unset turns them off.
+		cacheKeepAlivePings?: number;
 	};
 }
 

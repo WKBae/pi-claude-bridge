@@ -2,7 +2,7 @@
  * Tests for MODELS construction.
  * Pins: catalog-driven picker excludes pi-ai's dated snapshot aliases, projection strips
  * pi-ai's baseUrl/api/provider/headers, and the runtime policy gates [1m] ids
- * on measurement and plan settings.
+ * on the catalog's context window and plan settings.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -97,7 +97,7 @@ describe("MODELS projection", () => {
 		const models = buildModels(getModels("anthropic"));
 		for (const id of ["claude-mythos-5-2", "claude-mythos-5-1"]) {
 			assert.ok(find(models, id), `${id} present`);
-			assert.deepEqual(resolveClaudeCodeRuntimeModel({ id }, PRO), { cliModelId: `${id}[1m]`, contextWindow: 1000000 });
+			assert.deepEqual(resolveClaudeCodeRuntimeModel(find(models, id), PRO), { cliModelId: `${id}[1m]`, contextWindow: 1000000 });
 		}
 	});
 
@@ -117,27 +117,23 @@ describe("MODELS projection", () => {
 });
 
 describe("Claude Code runtime policy", () => {
-	it("measured-1M ids send [1m] on every plan", () => {
-		for (const id of ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-2", "claude-mythos-5-1", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5"]) {
+	it("catalog-1M ids send [1m] on every plan", () => {
+		for (const id of ["claude-future-9", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-2", "claude-mythos-5-1", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5"]) {
 			assert.deepEqual(resolveClaudeCodeRuntimeModel(oneM(id), PRO), { cliModelId: `${id}[1m]`, contextWindow: 1000000 });
 		}
-	});
-
-	it("unmeasured ids serve bare at 200K even when pi-ai declares 1M (sonnet-4-5)", () => {
-		assert.deepEqual(resolveClaudeCodeRuntimeModel(oneM("claude-sonnet-4-5"), PRO), { cliModelId: "claude-sonnet-4-5", contextWindow: 200000 });
 	});
 
 	it("declared 200K maps to bare id", () => {
 		assert.deepEqual(resolveClaudeCodeRuntimeModel(mockPiAiModel("claude-haiku-4-5"), PRO), { cliModelId: "claude-haiku-4-5", contextWindow: 200000 });
 	});
 
-	it("measured exception: opus-4-6 1M is plan-gated", () => {
+	it("exception: opus-4-6 1M is plan-gated", () => {
 		assert.deepEqual(resolveClaudeCodeRuntimeModel(oneM("claude-opus-4-6"), PRO), { cliModelId: "claude-opus-4-6", contextWindow: 200000 });
 		assert.deepEqual(resolveClaudeCodeRuntimeModel(oneM("claude-opus-4-6"), MAX), { cliModelId: "claude-opus-4-6[1m]", contextWindow: 1000000 });
 		assert.deepEqual(resolveClaudeCodeRuntimeModel(oneM("claude-opus-4-6"), EXTRA), { cliModelId: "claude-opus-4-6[1m]", contextWindow: 1000000 });
 	});
 
-	it("measured exception: sonnet-4-6 1M requires extra usage", () => {
+	it("exception: sonnet-4-6 1M requires extra usage", () => {
 		assert.deepEqual(resolveClaudeCodeRuntimeModel(oneM("claude-sonnet-4-6"), PRO), { cliModelId: "claude-sonnet-4-6", contextWindow: 200000 });
 		assert.deepEqual(resolveClaudeCodeRuntimeModel(oneM("claude-sonnet-4-6"), EXTRA), { cliModelId: "claude-sonnet-4-6[1m]", contextWindow: 1000000 });
 	});
@@ -158,26 +154,26 @@ describe("Claude Code runtime policy", () => {
 		);
 	});
 
-	it("unknown model falls back to bare id at 200K", () => {
-		assert.deepEqual(resolveClaudeCodeRuntimeModel(mockPiAiModel("claude-future-9-9"), PRO), { cliModelId: "claude-future-9-9", contextWindow: 200000 });
+	it("a model without a declared window falls back to bare id at 200K", () => {
+		assert.deepEqual(resolveClaudeCodeRuntimeModel({ id: "claude-future-9-9" }, PRO), { cliModelId: "claude-future-9-9", contextWindow: 200000 });
 	});
 });
 
 describe("applyLongContext", () => {
 	const models = buildModels(getModels("anthropic"));
 
-	it("registers 1M for measured-1M models", () => {
+	it("registers 1M for catalog-1M models", () => {
 		const registered = applyLongContext(models, PRO);
 		assert.equal(find(registered, "claude-opus-5").contextWindow, 1000000);
 		assert.equal(find(registered, "claude-opus-4-7").contextWindow, 1000000);
 		assert.equal(find(registered, "claude-fable-5-1").contextWindow, 1000000);
 	});
 
-	it("leaves unmeasured sonnet-4-5 at 200K", () => {
+	it("leaves sonnet-4-5 at 200K", () => {
 		assert.equal(find(applyLongContext(models, PRO), "claude-sonnet-4-5").contextWindow, 200000);
 	});
 
-	it("plan gates only the measured exceptions", () => {
+	it("plan gates only the 4.6 exceptions", () => {
 		const pro = applyLongContext(models, PRO);
 		assert.equal(find(pro, "claude-opus-4-6").contextWindow, 200000);
 		assert.equal(find(pro, "claude-sonnet-4-6").contextWindow, 200000);

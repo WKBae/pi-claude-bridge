@@ -30,6 +30,15 @@ The Opus 5.5 rows come from a later run, same options and auth:
   `overageStatus: "rejected"`, `overageDisabledReason: "org_level_disabled"`
 - Date: 2026-09-23
 
+The Opus 5.6, Sonnet 5.6 and Fable 5.2 rows come from two later runs each, same
+options and auth:
+
+- Claude Agent SDK 0.3.308, once with its bundled Claude Code 2.1.308 and once
+  with an installed Claude Code 2.1.355
+- Plan: Max 20x, Extra Usage off (`overageStatus: "rejected"`,
+  `overageDisabledReason: "org_level_disabled"`)
+- Date: 2026-12-22
+
 The Pro-credits-on and Pro-credits-off columns come from later runs, same
 options and auth:
 
@@ -72,8 +81,12 @@ the footnote below the table).
 | `claude-mythos-5-1[1m]`  | —                | —               | 1M               | —               |
 | `claude-fable-5-2`        | —                | —               | 1M               | —               |
 | `claude-fable-5-2[1m]`   | —                | —               | 1M               | —               |
+| `claude-sonnet-5-6`       | —                | —               | 1M               | —               |
+| `claude-sonnet-5-6[1m]`  | —                | —               | 1M               | —               |
 | `claude-sonnet-5-5`       | 1M               | 1M              | —                | —               |
 | `claude-sonnet-5-5[1m]`  | 1M               | 1M              | —                | —               |
+| `claude-opus-5-6`         | —                | —               | 1M               | —               |
+| `claude-opus-5-6[1m]`    | —                | —               | 1M               | —               |
 | `claude-opus-5-5`         | 1M               | 1M              | 1M               | —               |
 | `claude-opus-5-5[1m]`    | 1M               | 1M              | 1M               | —               |
 | `claude-opus-5`           | 1M               | 1M              | 200K             | —               |
@@ -95,6 +108,12 @@ the footnote below the table).
 
 Raw runs: `.test-output/context-size/{pro,max}-2026-06-26T21-*.json`,
 Opus 5.5 `.test-output/context-size/max-2026-09-23T13-50-08-107Z.json`,
+Opus 5.6 `.test-output/context-size/max-2026-12-22T07-40-47-715Z.json` (CC 2.1.308)
+and `.test-output/context-size/max-2026-12-22T07-40-51-892Z.json` (CC 2.1.355),
+Sonnet 5.6 `.test-output/context-size/max-2026-12-22T07-43-39-716Z.json` (CC 2.1.308)
+and `.test-output/context-size/max-2026-12-22T07-43-43-789Z.json` (CC 2.1.355),
+Fable 5.2 `.test-output/context-size/max-2026-12-22T07-49-05-283Z.json` (CC 2.1.308)
+and `.test-output/context-size/max-2026-12-22T07-49-09-648Z.json` (CC 2.1.355),
 Sonnet 5.5 `.test-output/context-size/max-2026-09-28T18-33-28-340Z.json`
 (Pro credits on) and `.test-output/context-size/pro-2026-09-28T18-56-52-762Z.json`
 (Pro credits off), Mythos `.test-output/context-size/max-2026-11-10T19-30-15-749Z.json`
@@ -104,18 +123,16 @@ Sonnet 5.5 `.test-output/context-size/max-2026-09-28T18-33-28-340Z.json`
 for every cell tested in both (shown for completeness). Opus 5.5 served 1M from
 both the bare id and `[1m]` on Max with credits off (128K max output either
 way), the same shape as Opus 4.7 — the suffix is not what buys the window
-there. The bridge still requests `[1m]`, which is what keeps its
-`MEASURED_ONE_M` entry safe on the plans below.
+there.
 
 Measured 2026-09-28, Pro without Extra Usage: Sonnet 5.5 serves 1M from both
-the bare id and `[1m]` — no credits gate, matching Anthropic's docs, so its
-`MEASURED_ONE_M` entry holds on every measured plan. The same run shows
+the bare id and `[1m]` — no credits gate, matching Anthropic's docs. The same run shows
 bare-1M is unconditional for the whole 4.7+ opus/sonnet generation
 (opus-4-7/4-8/5/5-5, sonnet-5/5-5): bare and `[1m]` both serve 1M with credits
 off, so the June Pro-credits-off bare cells of 200K for sonnet-5 and opus-4-8
 are stale — a backend change, not an entitlement effect. Two exceptions:
 `fable-5` is now fully credits-gated on Pro (§ below), and the 4-6 models
-keep their `[1m]` credits gate (`PLAN_GATED_ONE_M` still required).
+keep their `[1m]` credits gate (`ONE_M_EXCEPTIONS` in `src/models.ts`).
 
 Measured 2026-11-10, Max with no Extra Usage credits: Mythos 5.2 and 5.1 serve 1M
 from both the bare id and `[1m]`, like Fable 5.2 in the same run. Claude Code
@@ -183,11 +200,16 @@ zero model tokens).
 
 ## Findings
 
-1. **The `[1m]` suffix is the only reliable way to request 1M via the SDK.**
-   Bare model ids serve 200K (except the anomalous `opus-4-7`). The interactive
-   Claude Code CLI auto-selects `[1m]` for Opus on Max/Team/Enterprise, but the
-   SDK does not.
-2. **`opus-4-7` bare serves 1M everywhere** — stable across runs. Unexplained.
-3. **The subscription/OAuth path differs from the public API.** Anthropic's docs
-   say Opus 4.8/4.7 default to 1M on the API with no beta header; subscription
-   SDK serves 200K for a bare 4.8 id.
+1. **Models from 4.7 on serve 1M from both the bare id and `[1m]`** in the latest
+   Pro and Max runs, except bare `opus-5` and `opus-4-8` on Max, last measured
+   at 200K, and `fable-5` on Pro, which needs credits at any size (§). [Claude Code's docs](https://code.claude.com/docs/en/model-config#extended-context)
+   (read 2026-12-22) list Fable, Sonnet 5 and later, Haiku 5.5, and Opus 4.7 and
+   later as 1M by default, with no suffix needed.
+2. **Opus 4.6 and Sonnet 4.6 serve 1M only through `[1m]`, and only when
+   entitled.** The same docs include Opus 4.6 at 1M in Max, Ultra, Team and
+   Enterprise plans, require usage credits for it on Pro, and require usage
+   credits for Sonnet 4.6 on every subscription plan.
+3. **The bridge requests `[1m]` for every model pi-ai's catalog declares at 1M**,
+   apart from the exceptions in `src/models.ts`. The suffix covers bare ids that
+   serve 200K, but a `[1m]` id the plan does not allow fails every turn;
+   `provider.forceTwoHundredK` pins such a model to its bare id.

@@ -7,6 +7,7 @@
 - **Add: `provider.disableAllHooks` (#269, #317)** — Stops Claude Code from running your `~/.claude/settings.json` and plugin hooks inside bridge turns, for setups where a pi extension runs them instead. Thanks @novarii and @voiji.
 - **Add: `provider.userSettings: false` skips `~/.claude/settings.json` (#252)** — Claude Code then runs bridge turns without the user's hooks, plugins, `env` and `apiKeyHelper`; defaults to `true` for backward compatibility. Thanks @Nyuuk.
 - **Fix: forward token prices to bridged models** — Use pi-ai's Anthropic catalog rates, including cache read/write prices and pricing tiers, and retain one-hour cache-write usage for reference cost estimates on normal responses, not Claude Code subscription charges. Cache lifetime metadata remains withheld: Pi's replay-based cache warming is covered by an offline runtime contract test, but bridge refresh support has not been validated.
+- **Add: new models get 1M context without a bridge update** — models pi-ai's catalog lists at 1M, such as Opus 5.6 and Sonnet 5.6, now request and register 1M. Opus 4.6 and Sonnet 4.6 still depend on `provider.plan` and `provider.longContextExtraUsage`; `provider.forceTwoHundredK` pins any model to 200K.
 
 ## 0.13.3 — 2026-12-09
 

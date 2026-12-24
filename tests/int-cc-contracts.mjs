@@ -938,6 +938,58 @@ test("CC replaces an empty MCP tool result with a no-output placeholder", { time
 	}
 });
 
+// --- Context sizing of a resumed transcript ---
+
+// CC sizes a resumed session from the usage on its last assistant record with a nonzero
+// total and estimates the rest from bytes; at the blocking limit it refuses locally with
+// "Prompt is too long" and sends nothing. A rebuild imports zero usage everywhere, so
+// syncSharedSession stamps pi's measurement on the record it was taken from.
+test("a resumed transcript is sized from the last nonzero assistant usage, else from its bytes", { timeout: 120_000 }, async () => {
+	const model = "claude-haiku-4-5"; // 200K window
+	const requests = [];
+	const api = await stubApi(requests);
+	const cwd = mkdtempSync(join(tmpdir(), "cc-resume-sizing-"));
+	const filler = "lorem ipsum dolor sit amet ".repeat(1000);
+	try {
+		for (const stamped of [false, true]) {
+			const session = createSession({ projectPath: cwd, model });
+			// ~1M chars: far past the window by byte estimate.
+			for (let i = 0; i < 40; i++) {
+				session.addUserMessage(`turn ${i}: ${filler}`);
+				session.addAssistantMessage([{ type: "text", text: `ack ${i}` }]);
+			}
+			if (stamped) {
+				session.records.findLast((r) => r.type === "assistant").message.usage =
+					{ input_tokens: 4, output_tokens: 50, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 100 };
+			}
+			session.save();
+			const before = requests.length;
+			try {
+				// The SDK throws on the refusal's error result.
+				const outcome = await collect(query({
+					prompt: "Reply OK.",
+					options: providerOptions({
+						cwd, model, resume: session.sessionId, maxTurns: 1, persistSession: false,
+						env: { ...process.env, ANTHROPIC_BASE_URL: api.url, ENABLE_CLAUDEAI_MCP_SERVERS: "0", DISABLE_AUTO_COMPACT: "1" },
+					}),
+				})).then(({ result }) => result?.subtype, (error) => error.message);
+				if (stamped) {
+					assert.equal(outcome, "success");
+					assert.equal(requests.length - before, 1, "the stamped usage should let the request through");
+				} else {
+					assert.match(outcome, /Prompt is too long/);
+					assert.equal(requests.length - before, 0, "an all-zero transcript of this size should be refused locally");
+				}
+			} finally {
+				deleteSession(session.sessionId, cwd);
+			}
+		}
+	} finally {
+		api.close();
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
 // --- Native instruction exclusions ---
 
 test("claudeMdExcludes prevents native AGENTS.md from duplicating forwarded instructions", { timeout: 120_000 }, async () => {

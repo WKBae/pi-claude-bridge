@@ -26,6 +26,7 @@ import { collectCarriedAttachments } from "./attachments.js";
 import { createToolServer } from "./mcp-server.js";
 import { nonSystemMessages, toBridgeContext } from "./transcript.js";
 import { forgetSessionCwd, rememberSessionCwd, rememberSummarySession, sessionCwdFor, summarySessionFor } from "./session-cwd.js";
+import { bindChildEnvSession, buildChildEnv, unbindChildEnvSession, type ChildEnvPurpose } from "./child-env.js";
 import { lastContextUsage, updateUsage, type SdkUsage } from "./usage.js";
 import { CACHE_MISS_ENTRY, formatCacheMissReason, noticeableCacheMiss, recordCacheMissReason, type CacheMissReason } from "./cache-diagnosis.js";
 import { rateLimitResponse } from "./rate-limit.js";
@@ -419,6 +420,22 @@ function streamDirectCall(model: Model<any>, context: Context, options?: SimpleS
 	return stream;
 }
 
+// The `env` for one Claude Code child: ccChildEnv's environment, adjusted by the
+// serving pi session's child-env listeners (see child-env.ts). Called once per query
+// construction, so a parked query's continuation keeps its spawn environment.
+function childEnvFor(
+	purpose: ChildEnvPurpose,
+	sessionId: string | null | undefined,
+	model: { id: string; provider?: string; contextWindow?: number },
+	overrides?: Record<string, string>,
+): Record<string, string> {
+	return buildChildEnv(ccChildEnv(overrides), CC_CHILD_ENV, {
+		purpose,
+		sessionId,
+		model: { id: model.id, provider: model.provider, contextWindow: model.contextWindow },
+	}, (message) => debug(`child-env(${purpose}): ${message}`));
+}
+
 async function runIsolatedSummary(
 	model: Model<any>,
 	context: Context,
@@ -443,7 +460,8 @@ async function runIsolatedSummary(
 		if (options?.signal?.aborted) return endAborted();
 		const promptText = extractUserPrompt(context.messages);
 		if (!promptText) throw new Error("runIsolatedSummary: one-off summary without a user prompt (last message is not user?)");
-		const cwd = sessionCwdFor(summarySessionFor(options?.signal) ?? options?.sessionId);
+		const summarySessionId = summarySessionFor(options?.signal) ?? options?.sessionId;
+		const cwd = sessionCwdFor(summarySessionId);
 		const claudeExecutable = providerSettings.pathToClaudeCodeExecutable || bundledClaudeExecutable();
 		const cliModel = claudeCodeModelId(model);
 		// Honour the caller's reasoning level, same mapping as the provider path.
@@ -455,7 +473,7 @@ async function runIsolatedSummary(
 			prompt: promptText,
 			options: {
 				cwd,
-				env: traceQueryStart(traceQueryId, { kind: "isolated-summary", callId: traceCallId, model: cliModel }, ccChildEnv(options?.env)),
+				env: traceQueryStart(traceQueryId, { kind: "isolated-summary", callId: traceCallId, model: cliModel }, childEnvFor("summary", summarySessionId, model, options?.env)),
 				// User settings as on the provider path (auth via env/apiKeyHelper, model
 				// routing), but no customizations: this is a one-off call with the caller's own
 				// prompt. --safe-mode drops CLAUDE.md, skills, plugins, hooks and custom output
@@ -800,6 +818,7 @@ export const __test = {
 	drainForAbort,
 	CC_CHILD_ENV,
 	ccChildEnv,
+	childEnvFor,
 	buildMcpServers,
 };
 
@@ -2104,7 +2123,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 		// also autocompact would double-flush the prompt cache and races pi's
 		// threshold with CC's, including CC's anti-thrashing guard (issue #8).
 		// Manual /compact in CC still works (we never invoke it).
-		const baseEnv = ccChildEnv({
+		const baseEnv = childEnvFor("provider", piSessionId, model, {
 			...options?.env,
 			CLAUDE_CODE_RESUME_INTERRUPTED_TURN: inlinePromptUuid ? "1" : "",
 			CLAUDE_CODE_RESUME_PROMPT: "",
@@ -2384,13 +2403,27 @@ export default function (pi: ExtensionAPI) {
 			g[ACTIVE_STREAM_SIMPLE_KEY] = undefined;
 		}
 	};
+	// Child-env requests for this instance's session go to this instance's event bus,
+	// whichever module instance serves the query (see child-env.ts). The registry
+	// holds childEnvOwner weakly; this instance's handlers keep it, and with it the
+	// binding, alive exactly as long as the session's runtime is reachable.
+	const childEnvOwner = {};
+	let childEnvSessionId: string | undefined;
+	const unbindChildEnv = () => {
+		if (childEnvSessionId !== undefined) unbindChildEnvSession(childEnvSessionId, childEnvOwner);
+		childEnvSessionId = undefined;
+	};
 	pi.on("session_start", (event, ctx) => {
 		if (ctx.ui && ctx.hasUI !== false) piUI = ctx.ui;
-		rememberSessionCwd(ctx.sessionManager.getSessionId(), ctx.cwd);
+		const sessionId = ctx.sessionManager.getSessionId();
+		rememberSessionCwd(sessionId, ctx.cwd);
+		if (childEnvSessionId !== sessionId) unbindChildEnv();
+		bindChildEnvSession(sessionId, pi.events, childEnvOwner);
+		childEnvSessionId = sessionId;
 		if (event.reason === "new" || event.reason === "resume" || event.reason === "fork") {
 			clearSession(`session_start:${event.reason}`);
 		}
-		if (event.reason === "fork" && event.previousSessionFile) inheritSessionState(event.previousSessionFile, ctx.sessionManager.getSessionId());
+		if (event.reason === "fork" && event.previousSessionFile) inheritSessionState(event.previousSessionFile, sessionId);
 		// At session start, not the first bridge query: AskClaude users run other providers.
 		// Last, so a host API that throws here can't skip the session bookkeeping above.
 		if (config.askClaude?.enabled === true && !askClaudeWarningShown) {
@@ -2416,6 +2449,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", (_event, ctx) => {
 		forgetSessionCwd(ctx.sessionManager.getSessionId());
 		closeSessionQueries(ctx.sessionManager.getSessionId());
+		unbindChildEnv();
 		clearSession("session_shutdown");
 	});
 

@@ -25,7 +25,7 @@ import { collectCarriedAttachments } from "./attachments.js";
 import { createToolServer } from "./mcp-server.js";
 import { sharedCacheKeepAlive, type PingOutcome } from "./cache-keepalive.js";
 import { nonSystemMessages, toBridgeContext } from "./transcript.js";
-import { forgetSessionCwd, rememberSessionCwd, rememberSummarySession, sessionCwdFor, summarySessionFor } from "./session-cwd.js";
+import { forgetSessionCwd, hasSessionCwd, rememberSessionCwd, rememberSummarySession, sessionCwdFor, summarySessionFor } from "./session-cwd.js";
 import { updateUsage, type SdkUsage } from "./usage.js";
 import { rateLimitResponse } from "./rate-limit.js";
 import { BRIDGE_VERSION, packageVersion, setTraceNotifier, traceAssertReady, traceEvent, traceId, traceInput, traceQueryStart, traceSignalId, traceSnapshot, traceStrict } from "./cache-trace.js";
@@ -2420,7 +2420,7 @@ function streamClaudeAgentSdk(model: Model<any>, context: Context, options?: Sim
 				const keptState = sessionStateFor(piSessionId);
 				const lastRequest = queryCtx.lastRequest;
 				// A 5-minute cache entry is gone long before a ping would reach it.
-				if (piSessionId && keptState && lastRequest?.cached && !lastRequest.shortTtl) {
+				if (piSessionId && hasSessionCwd(piSessionId) && keptState && lastRequest?.cached && !lastRequest.shortTtl) {
 					armCacheKeepAlive({
 						piSessionId, state: keptState, cliModel, systemPromptText, effort, thinking, mcpTools,
 						env: options?.env, cached: lastRequest.cached,

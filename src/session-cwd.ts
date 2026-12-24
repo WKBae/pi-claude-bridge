@@ -33,6 +33,12 @@ export function forgetSessionCwd(sessionId: string): void {
 	store().delete(sessionId);
 }
 
+/** Whether pi started this session. Extensions calling the model themselves pass ids of
+ *  their own as `sessionId`, and no session_start registers those. */
+export function hasSessionCwd(sessionId: string): boolean {
+	return store().has(sessionId);
+}
+
 export function sessionCwdFor(sessionId: string | null | undefined): string {
 	return (sessionId ? store().get(sessionId) : undefined) ?? process.cwd();
 }

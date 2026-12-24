@@ -6,7 +6,7 @@
 - **Fix: no 400 loop when the last turn converts to nothing (#248)** — A rebuilt session whose tail was thinking from another provider, or a reply cut off mid-thought, ended on a placeholder the API rejects, and every retry failed the same way. That turn is now dropped, in the provider and in AskClaude. Thanks @vnetmx.
 - **Add: `provider.disableAllHooks` (#269, #317)** — Stops Claude Code from running your `~/.claude/settings.json` and plugin hooks inside bridge turns, for setups where a pi extension runs them instead. Thanks @novarii and @voiji.
 - **Add: `provider.userSettings: false` skips `~/.claude/settings.json` (#252)** — Claude Code then runs bridge turns without the user's hooks, plugins, `env` and `apiKeyHelper`; defaults to `true` for backward compatibility. Thanks @Nyuuk.
-- **Add: prompt cache keep-alive pings** — With `provider.cacheKeepAlivePings` set, an idle session forks itself 58 minutes after its last request and sends a short request that refreshes Claude Code's 1-hour prompt cache, so returning later reads the cache instead of rewriting it.
+- **Add: prompt cache keep-alive pings** — With `provider.cacheKeepAlivePings` set, an idle pi session (not a call an extension makes under its own session id) forks itself 58 minutes after its last request and sends a short request that refreshes Claude Code's 1-hour prompt cache, so returning later reads the cache instead of rewriting it.
 
 ## 0.13.3 — 2026-12-09
 

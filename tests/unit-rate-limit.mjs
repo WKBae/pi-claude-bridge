@@ -190,7 +190,7 @@ describe("consumeQuery forwarding rate_limit_event", () => {
 		const starts = [];
 		mod.default({
 			on: (event, fn) => { if (event === "session_start") starts.push(fn); },
-			registerProvider: () => {},
+			registerEntryRenderer: () => {}, registerProvider: () => {},
 		});
 		const notices = [];
 		const modelRegistry = { getProvider: () => ({}) };
@@ -221,7 +221,7 @@ describe("delivery to the provider call that owns the stream", () => {
 	let providerConfig;
 	mod.default({
 		on: () => {},
-		registerProvider: (_name, config) => { providerConfig = config; },
+		registerEntryRenderer: () => {}, registerProvider: (_name, config) => { providerConfig = config; },
 	});
 	const model = providerConfig.models[0];
 

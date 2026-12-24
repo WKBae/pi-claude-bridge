@@ -44,7 +44,7 @@ describe("streamSimple", () => {
 		let providerConfig;
 		activate({
 			on: (name, fn) => { (handlers[name] ??= []).push(fn); },
-			registerProvider: (_name, config) => { providerConfig = config; },
+			registerEntryRenderer: () => {}, registerProvider: (_name, config) => { providerConfig = config; },
 		});
 		for (const fn of handlers.session_start) fn({}, { cwd: sessionCwd, sessionManager: { getSessionId: () => "s-web" } });
 		t.after(() => forgetSessionCwd("s-web"));

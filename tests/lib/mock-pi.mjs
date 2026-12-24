@@ -7,7 +7,7 @@ export function activateWithMockPi(activateFn) {
 	const handlers = new Map();
 	(activateFn ?? activate)({
 		on: (event, handler) => handlers.set(event, handler),
-		registerProvider: () => {},
+		registerEntryRenderer: () => {}, registerProvider: () => {},
 	});
 	return handlers;
 }

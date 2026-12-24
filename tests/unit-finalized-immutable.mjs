@@ -16,7 +16,7 @@ const { setQuery, resetSharedSession, getSharedSession, activeQueryContexts } = 
 let providerConfig;
 mod.default({
 	on: () => {},
-	registerProvider: (_name, config) => { providerConfig = config; },
+	registerEntryRenderer: () => {}, registerProvider: (_name, config) => { providerConfig = config; },
 });
 const streamSimple = providerConfig.streamSimple;
 const model = providerConfig.models[0];

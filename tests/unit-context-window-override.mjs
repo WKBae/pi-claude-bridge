@@ -6,7 +6,7 @@ it("a modelOverrides contextWindow does not change the id requested from Claude 
 	let provider;
 	activate({
 		on: () => {},
-		registerProvider: (_name, config) => { provider = config; },
+		registerEntryRenderer: () => {}, registerProvider: (_name, config) => { provider = config; },
 		registerTool: () => {},
 	});
 	let requested;

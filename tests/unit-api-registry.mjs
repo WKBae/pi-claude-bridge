@@ -23,7 +23,7 @@ let model;
 // One activation of the loaded module; pi can activate the same module for several sessions.
 function activate() {
 	const handlers = {};
-	mod.default({ on: (name, fn) => (handlers[name] ??= []).push(fn), registerProvider: (id, value) => { model = { ...(value.models.find((m) => m.id.includes("haiku")) ?? value.models[0]), api: value.api, provider: id }; } });
+	mod.default({ on: (name, fn) => (handlers[name] ??= []).push(fn), registerEntryRenderer: () => {}, registerProvider: (id, value) => { model = { ...(value.models.find((m) => m.id.includes("haiku")) ?? value.models[0]), api: value.api, provider: id }; } });
 	return (name, event) => { for (const fn of handlers[name] ?? []) fn(event, { cwd: process.cwd(), sessionManager: { getSessionId: () => "main" } }); };
 }
 const fire = activate();

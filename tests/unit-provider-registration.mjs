@@ -30,7 +30,7 @@ function activateWithMockPi(activateFn, options = {}) {
 			list.push(handler);
 			handlers.set(event, list);
 		},
-		registerProvider: (name, config) => registered.push({ name, config }),
+		registerEntryRenderer: () => {}, registerProvider: (name, config) => registered.push({ name, config }),
 	});
 	const emit = (event, ...args) => {
 		for (const handler of handlers.get(event) ?? []) handler(...args);

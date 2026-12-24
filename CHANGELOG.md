@@ -8,6 +8,7 @@
 - **Add: `provider.userSettings: false` skips `~/.claude/settings.json` (#252)** — Claude Code then runs bridge turns without the user's hooks, plugins, `env` and `apiKeyHelper`; defaults to `true` for backward compatibility. Thanks @Nyuuk.
 - **Fix: forward token prices to bridged models** — Use pi-ai's Anthropic catalog rates, including cache read/write prices and pricing tiers, and retain one-hour cache-write usage for reference cost estimates on normal responses, not Claude Code subscription charges. Cache lifetime metadata remains withheld: Pi's replay-based cache warming is covered by an offline runtime contract test, but bridge refresh support has not been validated.
 - **Add: new models get 1M context without a bridge update** — models pi-ai's catalog lists at 1M, such as Opus 5.6 and Sonnet 5.6, now request and register 1M. Opus 4.6 and Sonnet 4.6 still depend on `provider.plan` and `provider.longContextExtraUsage`; `provider.forceTwoHundredK` pins any model to 200K.
+- **Add: show the API's reason for a cache miss** — when Claude Code requests Anthropic's cache diagnosis, the bridge keeps `cache_miss_reason` on the assistant message and, with `showCacheMissNotices` on, shows it below pi's cache miss notice (for example `Cache miss reason: model changed (22,330 tokens)`).
 
 ## 0.13.3 — 2026-12-09
 
